@@ -113,7 +113,10 @@ fn enrich_sources(
     println!("    Loading model...");
 
     // Initialize ONNX Runtime
-    let mut session = ort::session::Session::builder()
+    let environment = ort::init()
+        .build()
+        .map_err(|e| format!("Could not initialise ONNX Runtime: {e}"))?;
+    let mut session = ort::session::Session::builder(&environment)
         .map_err(|e| format!("Could not create ONNX session builder: {e}"))?
         .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)
         .map_err(|e| format!("Could not set optimization level: {e}"))?
@@ -121,7 +124,7 @@ fn enrich_sources(
         .map_err(|e| format!("Could not load model: {e}"))?;
 
     // Load tokenizer
-    let tokenizer = tokenizers::Tokenizer::from_file(&tokenizer_path)
+    let tokenizer = tokenizers::from_file(&tokenizer_path)
         .map_err(|e| format!("Could not load tokenizer: {e}"))?;
 
     // Pre-compute archetype embeddings
@@ -283,18 +286,26 @@ fn embed_single(
     tokenizer: &tokenizers::Tokenizer,
     text: &str,
 ) -> Result<Vec<f32>, String> {
-    let encoding = tokenizer
-        .encode(text, true)
+    let encodings = tokenizer
+        .encode(text, &tokenizers::EncodeOptions::default())
+        .wait()
         .map_err(|e| format!("Tokenization failed: {e}"))?;
+    let encoding = encodings
+        .first()
+        .ok_or("Tokenization failed: no encoding returned")?;
 
-    let ids: Vec<i64> = encoding.get_ids().iter().map(|&id| id as i64).collect();
-    let mask: Vec<i64> = encoding
-        .get_attention_mask()
-        .iter()
-        .map(|&m| m as i64)
-        .collect();
-    let type_ids: Vec<i64> = encoding.get_type_ids().iter().map(|&t| t as i64).collect();
+    let ids: Vec<i64> = encoding.ids().iter().map(|&id| i64::from(id)).collect();
     let len = ids.len();
+    // The tokenizer omits these when they are uniform: no mask means nothing
+    // was padded (all ones), no type ids means a single sequence (all zeros).
+    let mask: Vec<i64> = match encoding.attention_mask() {
+        Some(mask) => mask.iter().map(|&m| i64::from(m)).collect(),
+        None => vec![1; len],
+    };
+    let type_ids: Vec<i64> = match encoding.type_ids() {
+        Some(types) => types.iter().map(|&t| i64::from(t)).collect(),
+        None => vec![0; len],
+    };
 
     let ids_tensor = ort::value::Tensor::from_array(([1, len], ids))
         .map_err(|e| format!("Could not create input_ids tensor: {e}"))?;
@@ -466,7 +477,7 @@ pub fn enrich_via_llm(
             "No LLM command configured. Set one of:\n\
              \n  ARAI_LLM_CMD=\"claude -p\"                # Claude Code\
              \n  ARAI_LLM_CMD=\"ollama run llama3\"         # Ollama\
-             \n  ARAI_LLM_CMD=\"llm -m gpt-4o\"             # Simon Willison's llm\
+             \n  ARAI_LLM_CMD=\"llm -m gpt-6-luna\"         # Simon Willison's llm\
              \n\nOr add to ~/.taniwha/arai/config.toml:\n\
              \n  [enrich]\
              \n  llm_command = \"claude -p\"",
@@ -506,6 +517,10 @@ fn save_failed_response(arai_base_dir: &Path, response: &str) {
 // ---------------------------------------------------------------------------
 // Tier 3b: Direct API enrichment (OpenAI-compatible endpoints)
 // ---------------------------------------------------------------------------
+
+/// Model used when no model is configured. OpenAI's named replacement for
+/// `gpt-4o-mini`, which leaves the API on 2027-01-14.
+const DEFAULT_OPENAI_MODEL: &str = "gpt-6-luna";
 
 /// Resolved API configuration.
 #[derive(Debug)]
@@ -654,7 +669,7 @@ fn resolve_api_config(
 
     // 1. Explicit URL provided
     if let Some(url) = api_url {
-        let model = api_model.unwrap_or("gpt-4o-mini").to_string();
+        let model = api_model.unwrap_or(DEFAULT_OPENAI_MODEL).to_string();
         return Ok(ApiConfig {
             url: ensure_completions_path(url),
             api_key,
@@ -676,7 +691,7 @@ fn resolve_api_config(
         return Ok(ApiConfig {
             url: "https://api.openai.com/v1/chat/completions".to_string(),
             api_key,
-            model: api_model.unwrap_or("gpt-4o-mini").to_string(),
+            model: api_model.unwrap_or(DEFAULT_OPENAI_MODEL).to_string(),
         });
     }
 
@@ -687,7 +702,7 @@ fn resolve_api_config(
          \n  [enrich]\
          \n  api_url = \"https://api.openai.com/v1\"\
          \n  api_key_env = \"OPENAI_API_KEY\"\
-         \n  model = \"gpt-4o-mini\""
+         \n  model = \"gpt-6-luna\""
         .to_string())
 }
 
@@ -723,9 +738,15 @@ fn probe_ollama() -> bool {
     }
 }
 
-/// Call an OpenAI-compatible chat completions endpoint.
-fn call_chat_completions(config: &ApiConfig, prompt: &str) -> Result<String, String> {
-    let body = serde_json::json!({
+/// Build the chat completions request body.
+///
+/// Classification should be repeatable, so other endpoints get
+/// `temperature: 0`. OpenAI's reasoning models do not take sampling
+/// parameters while reasoning, so OpenAI requests omit it. The default model
+/// also has reasoning turned off, as `gpt-4o-mini` did none; other OpenAI
+/// models keep their own default because not all of them accept `none`.
+fn chat_request_body(config: &ApiConfig, prompt: &str) -> serde_json::Value {
+    let mut body = serde_json::json!({
         "model": config.model,
         "messages": [
             {
@@ -736,9 +757,22 @@ fn call_chat_completions(config: &ApiConfig, prompt: &str) -> Result<String, Str
                 "role": "user",
                 "content": prompt
             }
-        ],
-        "temperature": 0.0
+        ]
     });
+
+    // Gateways such as OpenRouter prefix the vendor: `openai/gpt-6-luna`.
+    let is_default_model = config.model.rsplit('/').next() == Some(DEFAULT_OPENAI_MODEL);
+    if is_default_model {
+        body["reasoning_effort"] = "none".into();
+    } else if !config.url.starts_with("https://api.openai.com/") {
+        body["temperature"] = 0.0.into();
+    }
+    body
+}
+
+/// Call an OpenAI-compatible chat completions endpoint.
+fn call_chat_completions(config: &ApiConfig, prompt: &str) -> Result<String, String> {
+    let body = chat_request_body(config, prompt);
 
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(120)))
@@ -759,8 +793,9 @@ fn call_chat_completions(config: &ApiConfig, prompt: &str) -> Result<String, Str
         }
         ureq::Error::StatusCode(429) => "Rate limited by API. Try again in a moment.".to_string(),
         ureq::Error::StatusCode(404) => format!(
-            "Endpoint not found: {}. Check your ARAI_API_URL.",
-            config.url
+            "Endpoint or model not found: {} (model: {}). \
+             Check ARAI_API_URL and ARAI_API_MODEL; the model may have been retired.",
+            config.url, config.model
         ),
         ureq::Error::StatusCode(code) => format!("API returned HTTP {code}"),
         _ => format!("API request failed: {e}"),
@@ -990,7 +1025,8 @@ fn detect_llm_command() -> Option<String> {
     let candidates = [
         ("claude", "claude -p"),
         ("ollama", "ollama run llama3.1"),
-        ("llm", "llm -m gpt-4o-mini"),
+        // No `-m`: `llm` then uses the default model the user configured in it.
+        ("llm", "llm"),
     ];
 
     for (binary, full_cmd) in &candidates {
@@ -1417,6 +1453,54 @@ mod tests {
     }
 
     #[test]
+    fn test_resolve_api_config_defaults_model_when_unset() {
+        let config = resolve_api_config(Some("https://api.openai.com/v1"), None, None).unwrap();
+        assert_eq!(config.model, DEFAULT_OPENAI_MODEL);
+    }
+
+    fn request_body(url: &str, model: &str) -> serde_json::Value {
+        let config = ApiConfig {
+            url: ensure_completions_path(url),
+            api_key: None,
+            model: model.to_string(),
+        };
+        chat_request_body(&config, "classify this")
+    }
+
+    #[test]
+    fn test_chat_body_default_model_disables_reasoning_and_omits_temperature() {
+        for (url, model) in [
+            ("https://api.openai.com/v1", DEFAULT_OPENAI_MODEL),
+            ("https://openrouter.ai/api/v1", "openai/gpt-6-luna"),
+        ] {
+            let body = request_body(url, model);
+            assert_eq!(body["model"], model);
+            assert_eq!(body["reasoning_effort"], "none");
+            assert!(body.get("temperature").is_none());
+            assert_eq!(body["messages"][1]["content"], "classify this");
+        }
+    }
+
+    #[test]
+    fn test_chat_body_other_openai_model_keeps_its_own_defaults() {
+        let body = request_body("https://api.openai.com/v1", "gpt-6-astra");
+        assert!(body.get("temperature").is_none());
+        assert!(body.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn test_chat_body_other_endpoints_stay_deterministic() {
+        for (url, model) in [
+            ("http://localhost:11434/v1", "llama3.1"),
+            ("https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
+        ] {
+            let body = request_body(url, model);
+            assert_eq!(body["temperature"], 0.0);
+            assert!(body.get("reasoning_effort").is_none());
+        }
+    }
+
+    #[test]
     fn test_resolve_api_config_no_config() {
         // No URL, no key, no Ollama → should error
         let result = resolve_api_config(None, None, None);
@@ -1502,7 +1586,7 @@ mod tests {
     #[test]
     fn classify_cli_locality_known_remote() {
         assert_eq!(classify_cli_locality("claude -p"), Some(false));
-        assert_eq!(classify_cli_locality("llm -m gpt-4o-mini"), Some(false));
+        assert_eq!(classify_cli_locality("llm -m gpt-6-luna"), Some(false));
     }
 
     #[test]

@@ -26,10 +26,10 @@ ARAI_API_URL=https://api.groq.com/openai/v1 ARAI_API_KEY=gsk-... ARAI_API_MODEL=
 
 # Or in ~/.taniwha/arai/config.toml
 [enrich]
-llm_command = "llm -m gpt-4o-mini"       # for --enrich-llm
+llm_command = "llm -m gpt-6-luna"        # for --enrich-llm
 api_url = "https://api.openai.com/v1"     # for --enrich-api
 api_key_env = "OPENAI_API_KEY"
-model = "gpt-4o-mini"
+model = "gpt-6-luna"
 ```
 
 
