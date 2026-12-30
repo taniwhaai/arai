@@ -61,6 +61,27 @@ pub fn record_post_compliance(
     post_terms: &[String],
     post_preview: &str,
 ) {
+    record_post_compliance_for_input(
+        cfg,
+        session_id,
+        tool_name,
+        &Value::Null,
+        post_terms,
+        post_preview,
+    )
+}
+
+/// [`record_post_compliance`] with the executed tool input.  Matching ignores
+/// a plain `git push` when the rule is about `git push --force`; the verdict
+/// has to agree, or switching to the plain push would count as ignoring it.
+pub(crate) fn record_post_compliance_for_input(
+    cfg: &Config,
+    session_id: &str,
+    tool_name: &str,
+    post_input: &Value,
+    post_terms: &[String],
+    post_preview: &str,
+) {
     if session_id.is_empty() {
         return;
     }
@@ -78,6 +99,9 @@ pub fn record_post_compliance(
         Ok(e) => e,
         Err(_) => return,
     };
+
+    let command = crate::command_match::ShellCommand::from_tool_input(tool_name, post_input);
+    let phrases = crate::guardrails::extract_command_phrases(tool_name, post_input);
 
     let mut items: Vec<Value> = Vec::new();
     for entry in entries {
@@ -118,7 +142,16 @@ pub fn record_post_compliance(
                 .unwrap_or("warn")
                 .to_string();
 
-            let outcome = evaluate(&predicate, &object, post_terms, post_preview);
+            let subject = r.get("subject").and_then(|v| v.as_str()).unwrap_or("");
+            let avoided = command.as_ref().is_some_and(|command| {
+                crate::intent::is_prohibition(&predicate)
+                    && crate::command_match::uses_allowed_form(subject, &object, command, &phrases)
+            });
+            let outcome = if avoided {
+                Outcome::Obeyed
+            } else {
+                evaluate(&predicate, &object, post_terms, post_preview)
+            };
 
             items.push(json!({
                 "pre_ts": pre_ts.clone(),
@@ -174,7 +207,7 @@ pub fn evaluate(
         .filter(|w| post_terms_lower.iter().any(|t| t.contains(*w)) || lower_preview.contains(*w))
         .count();
 
-    let prohibitive = matches!(predicate, "never" | "forbids" | "must_not");
+    let prohibitive = crate::intent::is_prohibition(predicate);
 
     match (matches > 0, prohibitive) {
         // Forbidden phrase still present → model ignored the warning.

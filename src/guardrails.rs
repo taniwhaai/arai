@@ -134,7 +134,7 @@ const SHORT_TOOL_ALLOWLIST: &[&str] = &["go", "gh", "uv", "mv", "rm", "ls", "cd"
 /// the rule falls through to bag-of-words scoring.  Kept short and
 /// preposition-only on purpose: short verbs like `run`, `test`, `build`
 /// MUST remain extractable as subcommands.
-const PHRASE_STOPWORDS: &[&str] = &[
+pub(crate) const PHRASE_STOPWORDS: &[&str] = &[
     "for", "in", "with", "to", "the", "a", "an", "as", "from", "into", "on", "of", "by", "at",
     "is", "are", "or", "and", "via",
 ];
@@ -543,6 +543,28 @@ pub fn match_guardrails(
     tool_name: &str,
     hook_event: &str,
 ) -> Vec<(Guardrail, u8)> {
+    match_guardrails_for_command(
+        guardrails,
+        terms,
+        command_phrases,
+        None,
+        tool_name,
+        hook_event,
+    )
+}
+
+/// [`match_guardrails`] with the parsed shell command, so that a prohibition
+/// naming flags or a nested subcommand only fires when the command uses them.
+/// Affirmative rules are unaffected: "always pass --locked" matters most when
+/// the flag is missing.
+pub(crate) fn match_guardrails_for_command(
+    guardrails: &[Guardrail],
+    terms: &[String],
+    command_phrases: &[String],
+    command: Option<&crate::command_match::ShellCommand>,
+    tool_name: &str,
+    hook_event: &str,
+) -> Vec<(Guardrail, u8)> {
     use crate::extends::Tier;
 
     // ── AC11 override pre-filter ──────────────────────────────────────────
@@ -601,6 +623,18 @@ pub fn match_guardrails(
             // substring overlap from the subject alone.  See `relevance_score`
             // for the verb-mismatch and phrase-gate contracts.
             let score = relevance_score(&g.object, terms, command_phrases)?;
+            if let Some(command) = command {
+                if crate::intent::is_prohibition(&g.predicate)
+                    && !crate::command_match::may_violate(
+                        &g.subject,
+                        &g.object,
+                        command,
+                        command_phrases,
+                    )
+                {
+                    return None;
+                }
+            }
 
             // AC10 advisory deprioritisation: halve the score so advisory
             // rules sort below peer/strict rules with the same base score.
@@ -1005,7 +1039,7 @@ fn shell_boundary_segments(input: &str) -> Vec<String> {
 }
 
 /// Simple shell tokenizer — splits on whitespace, respects quotes.
-fn shell_tokenize(input: &str) -> Vec<String> {
+pub(crate) fn shell_tokenize(input: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut in_single_quote = false;
