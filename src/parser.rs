@@ -1207,8 +1207,13 @@ fn capitalize(s: &str) -> String {
 
 fn clean_object(s: &str) -> String {
     // Remove trailing punctuation and clean up
-    let s = s.trim_end_matches(['.', ',', ';']);
-    s.trim().to_string()
+    let s = s.trim();
+    let text = s.trim_end_matches(['.', ',', ';']);
+    // `git add .` ends in an argument, not in a full stop.
+    if text.ends_with(char::is_whitespace) && s[text.len()..].starts_with('.') {
+        return s[..=text.len()].to_string();
+    }
+    text.trim().to_string()
 }
 
 #[cfg(test)]

@@ -27,6 +27,35 @@ Useful pattern: ship Arai in advise mode for a week, watch `arai audit
 --outcome=ignored`, tune the rules the model keeps flouting, then enable
 deny mode when the rule set is trustworthy.
 
+### Which commands a prohibition covers
+
+A prohibition about a shell command covers what it names, and nothing next
+to it:
+
+| Rule | Denied | Allowed |
+|------|--------|---------|
+| Never run `git push --force` | `git push -f`, `git push origin +main`, `--force-with-lease` | `git push` |
+| Never run `git clean -fdx` | any of `-f`, `-d` or `-x` | `git clean -n` |
+| Never run `docker system prune` | `docker system prune -a` | `docker system df` |
+| Never run `git push` | every `git push` | `git pull` |
+
+- **The flag has to be attached to the command** to narrow the rule: `git push
+  --force`, `git push with --force`, or `--force with git push`. "Never run
+  git push, even with --dry-run" covers every push.
+- **Naming several flags** forbids each of them, not just the combination.
+- **Short and long forms** count as the same flag, for example `-n` and
+  `--no-verify` on `git commit`. When Arai does not know what a short flag
+  means, it counts as a match.
+- **"Without" works the other way round.** "Never run npm publish without
+  --dry-run" allows only `npm publish --dry-run`.
+- **When Arai cannot tell, it denies.** That includes unbalanced quotes and
+  flags held in a variable (`git push $OPTS` after `OPTS=--force`).
+- **Rules that require something** (`always`, `requires`) still fire on the
+  whole command, because a missing flag is what they are about.
+
+Check a rule from both sides with [`arai why`](#arai-why--explain-before-you-commit):
+one command it must stop, and a similar one it must let through.
+
 
 ## Severity — per-rule deny-mode rollout
 

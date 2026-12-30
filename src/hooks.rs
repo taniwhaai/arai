@@ -503,10 +503,12 @@ pub fn match_hook(hook: &Value, cfg: &Config, db: &Store) -> Result<HookMatch, S
     }
 
     let command_phrases = guardrails::extract_command_phrases(&tool_name, &tool_input);
-    let matched = guardrails::match_guardrails(
+    let command = crate::command_match::ShellCommand::from_tool_input(&tool_name, &tool_input);
+    let matched = guardrails::match_guardrails_for_command(
         &all_guardrails,
         &terms,
         &command_phrases,
+        command.as_ref(),
         &tool_name,
         &event,
     );
@@ -1319,7 +1321,14 @@ fn handle_stdin_impl(
                     session::record_tool_call(&cfg.arai_base_dir, session_id, &tool_name, &terms);
                 }
                 let preview = summarize_tool_input(&tool_name, &tool_input);
-                compliance::record_post_compliance(&cfg, session_id, &tool_name, &terms, &preview);
+                compliance::record_post_compliance_for_input(
+                    &cfg,
+                    session_id,
+                    &tool_name,
+                    &tool_input,
+                    &terms,
+                    &preview,
+                );
             }
             // Single audit entry per batch — keeps the log readable
             // when a batch contains dozens of tools.  Per-tool
@@ -1357,7 +1366,14 @@ fn handle_stdin_impl(
             // Compliance audit entry per rule.  Done here (not in match_hook)
             // because scenario replays should not pollute the audit log.
             let preview = summarize_tool_input(&tool_name, &tool_input);
-            compliance::record_post_compliance(&cfg, session_id, &tool_name, &terms, &preview);
+            compliance::record_post_compliance_for_input(
+                &cfg,
+                session_id,
+                &tool_name,
+                &tool_input,
+                &terms,
+                &preview,
+            );
         }
     }
 

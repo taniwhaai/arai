@@ -264,6 +264,43 @@ fn prohibitive_rule_post_compliant_records_obeyed() {
     let _ = std::fs::remove_dir_all(&arai_base);
 }
 
+/// After a force-push is denied, a plain push is what the rule wants, even
+/// though it shares every word but the flag.  Using the flag is still ignoring
+/// the rule.
+#[test]
+fn dropping_the_forbidden_flag_records_obeyed() {
+    for (tag, command, expected) in [
+        ("flag-dropped", "git push origin main", "obeyed"),
+        ("flag-kept", "git push origin main --force", "ignored"),
+    ] {
+        let (project, arai_base) = fresh_env(tag);
+        let (_o, _e, code) = run(&["add", "Never run git push --force"], &project, &arai_base);
+        assert_eq!(code, 0);
+        let session = format!("test-session-{tag}");
+
+        let pre_out = pipe_hook(
+            &pre_payload("git push --force origin main", &session),
+            &project,
+            &arai_base,
+        );
+        assert!(
+            pre_out.contains("\"deny\""),
+            "force-push allowed: {pre_out}"
+        );
+        let _ = pipe_hook(&post_payload(command, &session), &project, &arai_base);
+
+        let outcomes = flatten_outcomes(&read_compliance_entries(&project, &arai_base));
+        assert_eq!(
+            outcomes,
+            [(expected.to_string(), "never".to_string())],
+            "after `{command}`",
+        );
+
+        let _ = std::fs::remove_dir_all(&project);
+        let _ = std::fs::remove_dir_all(&arai_base);
+    }
+}
+
 /// PostToolUse with no preceding PreToolUse firing in the session must
 /// NOT write a spurious Compliance entry.  Otherwise the per-rule
 /// `obeyed/ignored/unclear` ratios would inflate from tool calls that

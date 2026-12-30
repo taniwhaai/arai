@@ -63,6 +63,7 @@ src/
 ├── parser.rs             # Rule extraction from markdown (7 layers of pattern matching); tracks layer + expiry
 ├── store.rs              # SQLite + FTS5 (files, triples, code_graph, rule_intent); expired-rule filter
 ├── guardrails.rs         # Term extraction, subject matching, tool scope filtering; format_trace
+├── command_match.rs      # Second gate for prohibitions — does the command use the flag / nested subcommand the rule names?
 ├── hooks.rs              # Hook protocol — PreToolUse/PostToolUse/UserPromptSubmit + FileChanged/InstructionsLoaded/SessionStart auto-rescan; severity → deny/allow; per-host response shapes
 ├── codex.rs              # Codex apply_patch wire format → per-file Write/Edit actions
 ├── cursor.rs             # Cursor Agent hook payloads → canonical envelope; Cursor {"permission"} responses

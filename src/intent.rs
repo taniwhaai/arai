@@ -151,6 +151,11 @@ pub fn is_inert(intent: &RuleIntent) -> bool {
     intent.timing.hook_event() == "none"
 }
 
+/// Whether a predicate forbids something, as opposed to requiring it.
+pub(crate) fn is_prohibition(predicate: &str) -> bool {
+    matches!(predicate, "never" | "forbids" | "must_not")
+}
+
 /// The action category a rule targets.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -489,8 +494,7 @@ pub fn classify_rule_with_subject(
         Action::General => vec!["*".to_string()],
     };
 
-    let is_prohibition = matches!(predicate, "never" | "forbids" | "must_not");
-    let allow_inverse = is_prohibition && action == Action::Create;
+    let allow_inverse = is_prohibition(predicate) && action == Action::Create;
 
     RuleIntent {
         action,
