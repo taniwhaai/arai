@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.29
 #
 # Container image for Arai's stdio MCP server.
 #
@@ -17,7 +17,7 @@
 #   docker run --rm -i -v "$(pwd)/.arai:/home/arai/.arai" arai
 
 # ---------- Build stage ----------
-FROM rust:1.95-slim-bookworm AS builder
+FROM rust:1.101-slim-trixie AS builder
 
 # tree-sitter language grammars compile C; need a C/C++ toolchain.
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -37,7 +37,7 @@ COPY src ./src
 RUN cargo build --release --locked
 
 # ---------- Runtime stage ----------
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim AS runtime
 
 # OCI labels. `image.source` is what GitHub uses to auto-link the ghcr
 # package back to this repo, so it surfaces in the repo's Packages sidebar.

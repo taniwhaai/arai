@@ -486,6 +486,12 @@ mod tests {
                     Err(error) => return Err(format!("Loopback accept failed: {error}")),
                 }
             };
+            // On Windows an accepted socket inherits the listener's non-blocking
+            // mode, so a read before curl sends its request would fail at once
+            // instead of waiting for the timeout below.
+            stream
+                .set_nonblocking(false)
+                .map_err(|error| format!("Could not make the fixture stream blocking: {error}"))?;
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .map_err(|error| format!("Could not set fixture read timeout: {error}"))?;
