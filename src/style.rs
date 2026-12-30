@@ -229,8 +229,12 @@ mod tests {
     use super::*;
     use std::env;
 
+    // The environment is shared by every test thread, so one at a time.
+    static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     // Helper: clear both env vars, run a closure, then restore.
     fn with_env<F: FnOnce() -> R, R>(no_color: bool, clicolor_force: bool, f: F) -> R {
+        let _guard = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         // Remove first to avoid interference between iterations.
         env::remove_var("NO_COLOR");
         env::remove_var("CLICOLOR_FORCE");

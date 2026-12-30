@@ -100,7 +100,8 @@ pub(crate) fn record_post_compliance_for_input(
         Err(_) => return,
     };
 
-    let command = crate::command_match::ShellCommand::from_tool_input(tool_name, post_input);
+    let root = cfg.project_root.to_string_lossy();
+    let action = crate::rule_target::ToolAction::new(tool_name, post_input, None, &root).after();
     let phrases = crate::guardrails::extract_command_phrases(tool_name, post_input);
 
     let mut items: Vec<Value> = Vec::new();
@@ -143,14 +144,24 @@ pub(crate) fn record_post_compliance_for_input(
                 .to_string();
 
             let subject = r.get("subject").and_then(|v| v.as_str()).unwrap_or("");
-            let avoided = command.as_ref().is_some_and(|command| {
+            let avoided = action.command.as_ref().is_some_and(|command| {
                 crate::intent::is_prohibition(&predicate)
-                    && crate::command_match::uses_allowed_form(subject, &object, command, &phrases)
+                    && (crate::command_match::uses_allowed_form(
+                        subject, &object, command, &phrases,
+                    ) || (crate::rule_target::needs_sudo(&object)
+                        && command.runs(&["sudo"]).next().is_none()))
             });
-            let outcome = if avoided {
-                Outcome::Obeyed
-            } else {
-                evaluate(&predicate, &object, post_terms, post_preview)
+            // For a named file or command the call itself settles it.  Going by
+            // words, editing package.json would count against a rule about
+            // package-lock.json.
+            let target = (!post_input.is_null())
+                .then(|| crate::rule_target::read(&predicate, &object))
+                .flatten();
+            let outcome = match target {
+                Some(target) if target.matches(&action, &phrases) => Outcome::Ignored,
+                Some(_) => Outcome::Obeyed,
+                None if avoided => Outcome::Obeyed,
+                None => evaluate(&predicate, &object, post_terms, post_preview),
             };
 
             items.push(json!({

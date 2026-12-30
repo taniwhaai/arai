@@ -257,7 +257,7 @@ fn local_scope_content(content: &str) -> Result<&str, String> {
     Ok(remaining)
 }
 
-fn compile_glob(pattern: &str) -> Result<globset::Glob, globset::Error> {
+pub(crate) fn compile_glob(pattern: &str) -> Result<globset::Glob, globset::Error> {
     GlobBuilder::new(pattern)
         .literal_separator(true)
         .backslash_escape(true)
@@ -372,7 +372,7 @@ fn is_absolute(path: &str) -> bool {
                 .is_some_and(|byte| matches!(byte, b'/' | b'\\')))
 }
 
-fn resolve_path(path: &str, base: &str) -> String {
+pub(crate) fn resolve_path(path: &str, base: &str) -> String {
     let path = native_separators(path);
     if is_absolute(&path) {
         normalize_path(&path)
@@ -524,7 +524,7 @@ fn native_separators(path: &str) -> String {
     }
 }
 
-fn within_directory<'a>(target: &'a str, base: &str) -> Option<&'a str> {
+pub(crate) fn within_directory<'a>(target: &'a str, base: &str) -> Option<&'a str> {
     if target == base {
         return Some("");
     }

@@ -85,6 +85,7 @@ mod codex;
 mod command_match;
 mod copilot;
 mod cursor;
+mod rule_target;
 mod source_scope;
 
 // CLI-support modules: exported so the `arai` binary (and integration

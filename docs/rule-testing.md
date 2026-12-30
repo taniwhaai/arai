@@ -157,7 +157,8 @@ Exit code is non-zero when any scenario fails. `init`, `scan` and
 `status` share effective counts and runtime-mode labels. Extracted and
 stored totals are distinct from block/advise eligibility, which is
 conditional on scope and the actual call. Documentary rules such as
-bare `Never force-push to main` remain inert. Advisory-only mode cannot
+bare `Never force-push to main` remain inert; see
+[which rules can block](enforcement.md#which-rules-can-block). Advisory-only mode cannot
 deny, and hard bypass has no enforcement. Test your own exact rule,
 paths, content and import context rather than generalizing this fixture.
 
