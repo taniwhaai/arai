@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-30
+
+### Fixed
+
+- *(enrich)* Drop the built-in LLM model and refresh dependencies ([#209](https://github.com/taniwhaai/arai/pull/209))
+- *(hooks)* Stop rules about one flag blocking the whole command ([#210](https://github.com/taniwhaai/arai/pull/210))
+- *(hooks)* Enforce rules that name a command, program or file ([#212](https://github.com/taniwhaai/arai/pull/212))
+
+
 ## [1.2.1] - 2026-11-27
 
 ### Fixed
