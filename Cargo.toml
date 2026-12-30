@@ -8,29 +8,29 @@ repository = "https://github.com/taniwhaai/arai"
 exclude = [".github/", "site/", "npm/", "install.sh", "cliff.toml", "release-plz.toml", "CLAUDE.md", "tasks/", "scenarios/"]
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 fs2 = "0.4.3"
 globset = "0.4"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.39", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 regex = "1"
 aho-corasick = "1"
 ignore = "0.4"
-dirs = "6"
+dirs = "7"
 sha2 = "0.11"
 toml = "1"
 ureq = { version = "3", features = ["json"] }
-ed25519-dalek = "2.1.1"
+ed25519-dalek = "3"
 
 # tree-sitter core
-tree-sitter = { version = "0.26", optional = true }
+tree-sitter = { version = "0.27", optional = true }
 
 # Sentence transformer for intent enrichment (optional)
-ort = { version = "2.0.0-rc.12", optional = true, default-features = false, features = ["std", "ndarray", "download-binaries", "copy-dylibs", "tls-native"] }
+ort = { version = "2.0.0-rc.15", optional = true, default-features = false, features = ["std", "ndarray", "download-binaries", "copy-dylibs", "tls-native"] }
 ndarray = { version = "0.17", optional = true }
-tokenizers = { version = "0.22", optional = true, default-features = false, features = ["onig"] }
+tokenizers = { version = "1", optional = true, default-features = false, features = ["convert", "normalizers", "wordpiece"] }
 
 # Language grammars (all optional, enabled by feature flags)
 tree-sitter-python = { version = "0.25", optional = true }

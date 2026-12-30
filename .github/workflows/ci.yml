@@ -19,7 +19,7 @@ jobs:
     name: Rustfmt
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -29,7 +29,7 @@ jobs:
     name: Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Fresh Alembic quick-start decision regression (Linux)
         run: cargo test --locked --test card_a_commands exact_alembic_native_denial_allowed_control_and_current_scenario
@@ -42,7 +42,7 @@ jobs:
     name: Test (with enrich)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --features enrich
 
@@ -50,7 +50,7 @@ jobs:
     name: Windows tests
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Fresh Alembic quick-start decision regression (Windows)
         run: cargo test --locked --test card_a_commands exact_alembic_native_denial_allowed_control_and_current_scenario
@@ -60,7 +60,7 @@ jobs:
     name: Release safety checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - run: bash .github/scripts/test-release-safety.sh
 
   npm-installer:
@@ -70,10 +70,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
       - run: npm test --prefix npm
       - run: bash .github/scripts/test-installer.sh
         shell: bash
@@ -85,7 +85,7 @@ jobs:
     name: install.sh sync check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: site/install matches install.sh
         run: |
           if ! diff -q install.sh site/install; then
@@ -103,7 +103,7 @@ jobs:
     steps:
       # Clone with the job token; release-plz uses its dedicated token via
       # the GitHub API so tag creation triggers the downstream publish jobs.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -156,7 +156,7 @@ jobs:
             platform: windows-x86_64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -240,7 +240,7 @@ jobs:
       # expects the format `<sha256>  <filename>\n...` then base64'd.
       hashes: ${{ steps.compute-hashes.outputs.hashes }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Download binary artifacts
         uses: actions/download-artifact@v8
@@ -262,7 +262,12 @@ jobs:
           cat checksums.txt
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@v3
+        uses: sigstore/cosign-installer@v4.1.4
+        with:
+          # cosign 3 changes the default `.cosign.bundle` format. Stay on the
+          # maintained 2.x line so published bundles keep matching the
+          # verification steps in the README.
+          cosign-release: 'v2.6.6'
 
       - name: Sign binaries with cosign (keyless)
         run: |
@@ -332,7 +337,7 @@ jobs:
       actions: read      # generator reads the workflow run for provenance
       id-token: write    # OIDC keyless signing (same trust model as cosign)
       contents: write    # attach the attestation to the release
-    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.0.0
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.1.0
     with:
       base64-subjects: ${{ needs.attach-binaries.outputs.hashes }}
       upload-assets: true
@@ -351,9 +356,9 @@ jobs:
       contents: read
       id-token: write    # OIDC token exchange for npm trusted publishing
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
@@ -396,11 +401,11 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
           registry-url: 'https://npm.pkg.github.com'
           scope: '@taniwhaai'
 
@@ -432,12 +437,12 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
 
       - name: Log in to ghcr.io
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -448,7 +453,7 @@ jobs:
         run: echo "version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
 
       - name: Build and push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         # Suppress the `.dockerbuild` build-record artifact this action
         # uploads by default — nothing consumes it, and an unfiltered
         # download-artifact elsewhere in the run trips over it.

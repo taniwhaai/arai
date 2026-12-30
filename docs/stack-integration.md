@@ -68,8 +68,10 @@ and the shared APIs without requiring Kete's optional compose build.
 The audit lock uses the established cross-platform
 [`fs2::FileExt`](https://docs.rs/fs2/0.4.3/fs2/trait.FileExt.html) API rather than
 the newer standard-library lock API, avoiding a Rust 1.89 requirement for this
-change. The full current dependency graph has not been validated on Kete's
-older 1.88 toolchain; downstream compiler compatibility still needs its own run.
+change. The current dependency graph does need a newer compiler than Kete's
+1.88 toolchain: Rust 1.89 without default features (`rusqlite`), 1.90 with
+`code-graph` (`tree-sitter`) and 1.92 with `enrich` (`ort`). Move that toolchain
+before updating the Arai pin.
 
 ## Policy acceptance and discovery
 

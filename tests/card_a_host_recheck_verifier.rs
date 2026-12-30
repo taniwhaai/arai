@@ -1,7 +1,12 @@
 use arai::{config::Config, init};
 use base64::Engine;
 use serde_json::{json, Value};
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Stdio},
+    sync::Mutex,
+};
 struct TempDir(std::path::PathBuf);
 impl TempDir {
     fn new() -> std::io::Result<Self> {
@@ -46,16 +51,28 @@ fn worker(name: &str) -> bool {
     let bin_dir = dir.path().join("space ' dollar$ tick` amp&");
     fs::create_dir(&bin_dir).unwrap();
     let bin = bin_dir.join(if cfg!(windows) { "arai.exe" } else { "arai" });
-    fs::copy(std::env::current_exe().unwrap(), &bin).unwrap();
-    let output = Command::new(&bin)
-        .args(["--exact", name, "--nocapture"])
-        .env("ARAI_HOST_RECHECK_WORKER", name)
-        .env("ARAI_BASE_DIR", dir.path().join("state"))
-        .env("HOME", dir.path())
-        .env("USERPROFILE", dir.path())
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
+    // On Linux, a process forked by another test while this copy is still open
+    // for writing inherits that handle, and running the copy then fails with
+    // "Text file busy". Copying and spawning one worker at a time prevents it;
+    // the workers themselves still run in parallel.
+    static COPY_AND_SPAWN: Mutex<()> = Mutex::new(());
+    let child = {
+        let _guard = COPY_AND_SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+        fs::copy(std::env::current_exe().unwrap(), &bin).unwrap();
+        Command::new(&bin)
+            .args(["--exact", name, "--nocapture"])
+            .env("ARAI_HOST_RECHECK_WORKER", name)
+            .env("ARAI_BASE_DIR", dir.path().join("state"))
+            .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .current_dir(dir.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let output = child.wait_with_output().unwrap();
     assert!(
         output.status.success(),
         "{}\n{}",
