@@ -84,7 +84,7 @@ enum Commands {
         /// Enrich rule intent using Claude Code (shells out to `claude -p`)
         #[arg(long)]
         enrich_llm: bool,
-        /// Enrich rule intent via direct API call to an OpenAI-compatible endpoint
+        /// Enrich rule intent via direct API call to an OpenAI-compatible endpoint (needs ARAI_API_URL and ARAI_API_MODEL)
         #[arg(long)]
         enrich_api: bool,
         /// Import enrichment from a JSON file (for manual correction or sharing)

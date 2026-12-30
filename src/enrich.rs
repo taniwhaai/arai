@@ -427,6 +427,7 @@ fn parse_and_apply(
     store: &Store,
     guardrails: &[crate::store::Guardrail],
     response: &str,
+    source: ClassificationSource,
     arai_base_dir: &Path,
 ) -> Result<usize, String> {
     let json_str = match extract_json_array(response) {
@@ -459,7 +460,7 @@ fn parse_and_apply(
         }
     };
 
-    apply_classifications(store, guardrails, &classifications, arai_base_dir)
+    apply_classifications(store, guardrails, &classifications, source)
 }
 
 /// Enrich guardrails by shelling out to an LLM CLI.
@@ -476,8 +477,8 @@ pub fn enrich_via_llm(
         .ok_or(
             "No LLM command configured. Set one of:\n\
              \n  ARAI_LLM_CMD=\"claude -p\"                # Claude Code\
-             \n  ARAI_LLM_CMD=\"ollama run llama3\"         # Ollama\
-             \n  ARAI_LLM_CMD=\"llm -m gpt-6-luna\"         # Simon Willison's llm\
+             \n  ARAI_LLM_CMD=\"ollama run <model>\"        # Ollama\
+             \n  ARAI_LLM_CMD=\"llm\"                      # Simon Willison's llm\
              \n\nOr add to ~/.taniwha/arai/config.toml:\n\
              \n  [enrich]\
              \n  llm_command = \"claude -p\"",
@@ -505,7 +506,13 @@ pub fn enrich_via_llm(
 
     let prompt = build_enrichment_prompt(&guardrails);
     let response = run_llm_command(&cmd, &prompt)?;
-    parse_and_apply(store, &guardrails, &response, arai_base_dir)
+    parse_and_apply(
+        store,
+        &guardrails,
+        &response,
+        ClassificationSource::Llm,
+        arai_base_dir,
+    )
 }
 
 /// Save failed LLM response for debugging.
@@ -517,10 +524,6 @@ fn save_failed_response(arai_base_dir: &Path, response: &str) {
 // ---------------------------------------------------------------------------
 // Tier 3b: Direct API enrichment (OpenAI-compatible endpoints)
 // ---------------------------------------------------------------------------
-
-/// Model used when no model is configured. OpenAI's named replacement for
-/// `gpt-4o-mini`, which leaves the API on 2027-01-14.
-const DEFAULT_OPENAI_MODEL: &str = "gpt-6-luna";
 
 /// Resolved API configuration.
 #[derive(Debug)]
@@ -563,7 +566,13 @@ pub fn enrich_via_api(
 
     let prompt = build_enrichment_prompt(&guardrails);
     let response = call_chat_completions(&config, &prompt)?;
-    parse_and_apply(store, &guardrails, &response, arai_base_dir)
+    parse_and_apply(
+        store,
+        &guardrails,
+        &response,
+        ClassificationSource::Llm,
+        arai_base_dir,
+    )
 }
 
 /// Locality verdict for an enrichment destination.  `Some(true)` = stays on
@@ -658,52 +667,51 @@ pub(crate) fn classify_url_locality(url: &str) -> Locality {
     Some(false)
 }
 
-/// Resolve API configuration from env vars, config, and auto-detection.
+/// Resolve API configuration from env vars and config.
+///
+/// The endpoint and the model must both be named by the user; there is
+/// deliberately no default for either. Arai enforces guardrails and does not
+/// need an LLM, so it should not choose where rule text is sent, and a model
+/// name compiled into a release stops working when its vendor retires it (as
+/// `gpt-4o-mini` does on 2027-01-14).
 fn resolve_api_config(
     api_url: Option<&str>,
     api_key_env: Option<&str>,
     api_model: Option<&str>,
 ) -> Result<ApiConfig, String> {
-    // Resolve API key from the named env var
-    let api_key = api_key_env.and_then(|env_name| std::env::var(env_name).ok());
+    let set = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(String::from)
+    };
+    let (url, model) = match (set(api_url), set(api_model)) {
+        (Some(url), Some(model)) => (url, model),
+        (url, model) => {
+            let missing = match (url, model) {
+                (None, None) => "endpoint or model",
+                (None, _) => "endpoint",
+                _ => "model",
+            };
+            return Err(format!(
+                "No API {missing} configured. Arai has no default for either, so set both:\n\
+                 \n  ARAI_API_URL=http://localhost:11434/v1      # any OpenAI-compatible endpoint\
+                 \n  ARAI_API_MODEL=<model>                      # a model that endpoint serves\
+                 \n  ARAI_API_KEY=<key>                          # only if the endpoint needs one\
+                 \n\nOr add to ~/.taniwha/arai/config.toml:\n\
+                 \n  [enrich]\
+                 \n  api_url = \"http://localhost:11434/v1\"\
+                 \n  model = \"<model>\"\
+                 \n  api_key_env = \"<name of the env var holding the key>\""
+            ));
+        }
+    };
 
-    // 1. Explicit URL provided
-    if let Some(url) = api_url {
-        let model = api_model.unwrap_or(DEFAULT_OPENAI_MODEL).to_string();
-        return Ok(ApiConfig {
-            url: ensure_completions_path(url),
-            api_key,
-            model,
-        });
-    }
-
-    // 2. Auto-detect Ollama at localhost
-    if probe_ollama() {
-        return Ok(ApiConfig {
-            url: "http://localhost:11434/v1/chat/completions".to_string(),
-            api_key: None,
-            model: api_model.unwrap_or("llama3.1").to_string(),
-        });
-    }
-
-    // 3. API key set but no URL → default to OpenAI
-    if api_key.is_some() {
-        return Ok(ApiConfig {
-            url: "https://api.openai.com/v1/chat/completions".to_string(),
-            api_key,
-            model: api_model.unwrap_or(DEFAULT_OPENAI_MODEL).to_string(),
-        });
-    }
-
-    Err("No API endpoint configured. Set one of:\n\
-         \n  ARAI_API_KEY=sk-...                        # Uses OpenAI by default\
-         \n  ARAI_API_URL=http://localhost:11434/v1      # Ollama (no key needed)\
-         \n\nOr add to ~/.taniwha/arai/config.toml:\n\
-         \n  [enrich]\
-         \n  api_url = \"https://api.openai.com/v1\"\
-         \n  api_key_env = \"OPENAI_API_KEY\"\
-         \n  model = \"gpt-6-luna\""
-        .to_string())
+    Ok(ApiConfig {
+        url: ensure_completions_path(&url),
+        api_key: api_key_env.and_then(|env_name| std::env::var(env_name).ok()),
+        model,
+    })
 }
 
 /// Ensure the URL ends with /chat/completions.
@@ -718,33 +726,11 @@ fn ensure_completions_path(url: &str) -> String {
     }
 }
 
-/// Probe for a local Ollama instance at localhost:11434.
-fn probe_ollama() -> bool {
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_secs(1)))
-        .build()
-        .new_agent();
-    match agent.get("http://localhost:11434/").call() {
-        Ok(response) => {
-            let mut body = String::new();
-            response
-                .into_body()
-                .as_reader()
-                .read_to_string(&mut body)
-                .ok();
-            body.contains("Ollama")
-        }
-        Err(_) => false,
-    }
-}
-
 /// Build the chat completions request body.
 ///
-/// Classification should be repeatable, so other endpoints get
-/// `temperature: 0`. OpenAI's reasoning models do not take sampling
-/// parameters while reasoning, so OpenAI requests omit it. The default model
-/// also has reasoning turned off, as `gpt-4o-mini` did none; other OpenAI
-/// models keep their own default because not all of them accept `none`.
+/// Classification should be repeatable, so requests ask for `temperature: 0`.
+/// OpenAI's own endpoint is the exception: its reasoning models do not take
+/// sampling parameters while reasoning.
 fn chat_request_body(config: &ApiConfig, prompt: &str) -> serde_json::Value {
     let mut body = serde_json::json!({
         "model": config.model,
@@ -760,11 +746,7 @@ fn chat_request_body(config: &ApiConfig, prompt: &str) -> serde_json::Value {
         ]
     });
 
-    // Gateways such as OpenRouter prefix the vendor: `openai/gpt-6-luna`.
-    let is_default_model = config.model.rsplit('/').next() == Some(DEFAULT_OPENAI_MODEL);
-    if is_default_model {
-        body["reasoning_effort"] = "none".into();
-    } else if !config.url.starts_with("https://api.openai.com/") {
+    if !config.url.starts_with("https://api.openai.com/") {
         body["temperature"] = 0.0.into();
     }
     body
@@ -833,7 +815,58 @@ pub fn enrich_from_file(store: &Store, path: &str, arai_base_dir: &Path) -> Resu
         std::fs::read_to_string(path).map_err(|e| format!("Could not read {path}: {e}"))?;
 
     let guardrails = store.load_guardrails().map_err(|e| e.to_string())?;
-    parse_and_apply(store, &guardrails, &content, arai_base_dir)
+    parse_and_apply(
+        store,
+        &guardrails,
+        &content,
+        ClassificationSource::File,
+        arai_base_dir,
+    )
+}
+
+/// Who produced a set of classifications.
+#[derive(Clone, Copy, PartialEq)]
+enum ClassificationSource {
+    /// Returned by an LLM (`--enrich-llm`, `--enrich-api`).
+    Llm,
+    /// Written or reviewed by a person (`--enrich-file`).
+    File,
+}
+
+/// Widen `intent` so a blocking rule still fires everywhere it does today.
+/// Returns whether anything had to be put back.
+///
+/// Classification decides which tool calls a rule sees, so a wrong LLM answer
+/// could otherwise switch a prohibition off without anyone noticing. An answer
+/// may add coverage to a blocking rule but never remove it.
+fn keep_blocking_coverage(g: &crate::store::Guardrail, intent: &mut RuleIntent) -> bool {
+    let current = g.intent.clone().unwrap_or_else(|| {
+        crate::intent::classify_rule_with_subject(&g.predicate, &g.object, Some(&g.subject))
+    });
+    // `current` carries any user override; `intent` has the predicate's own severity.
+    let blocks = [current.severity, intent.severity].contains(&crate::intent::Severity::Block);
+    if !blocks || crate::intent::is_inert(&current) {
+        return false;
+    }
+
+    let mut kept = false;
+    if crate::intent::is_inert(intent) {
+        intent.timing = current.timing;
+        kept = true;
+    }
+    if !intent.tools.iter().any(|t| t == "*") {
+        for tool in current.tools {
+            if !intent.tools.contains(&tool) {
+                intent.tools.push(tool);
+                kept = true;
+            }
+        }
+    }
+    if intent.allow_inverse && !current.allow_inverse {
+        intent.allow_inverse = false;
+        kept = true;
+    }
+    kept
 }
 
 /// Apply parsed classifications to guardrails with validation + fuzzy matching.
@@ -841,10 +874,11 @@ fn apply_classifications(
     store: &Store,
     guardrails: &[crate::store::Guardrail],
     classifications: &[serde_json::Value],
-    _arai_base_dir: &Path,
+    source: ClassificationSource,
 ) -> Result<usize, String> {
     let mut count = 0;
     let mut partial_count = 0;
+    let mut kept_count = 0;
 
     for entry in classifications {
         let id = entry.get("id").and_then(|v| v.as_i64()).unwrap_or(-1);
@@ -924,7 +958,7 @@ fn apply_classifications(
             partial_count += 1;
         }
 
-        let intent = RuleIntent {
+        let mut intent = RuleIntent {
             action,
             timing,
             tools,
@@ -936,6 +970,9 @@ fn apply_classifications(
             },
             severity: crate::intent::Severity::from_predicate(&g.predicate),
         };
+        if source == ClassificationSource::Llm && keep_blocking_coverage(g, &mut intent) {
+            kept_count += 1;
+        }
 
         store
             .upsert_rule_intent(id, &intent)
@@ -945,6 +982,12 @@ fn apply_classifications(
 
     if partial_count > 0 {
         eprintln!("    {partial_count} rule(s) had unrecognized values — used fuzzy match/taxonomy fallback");
+    }
+    if kept_count > 0 {
+        eprintln!(
+            "    {kept_count} blocking rule(s) kept their existing coverage; an LLM answer cannot \
+             narrow them (use --enrich-file to do that deliberately)"
+        );
     }
 
     Ok(count)
@@ -1020,14 +1063,11 @@ fn fuzzy_match_timing(raw: &str, g: &crate::store::Guardrail) -> crate::intent::
     crate::intent::classify_rule_with_subject(&g.predicate, &g.object, Some(&g.subject)).timing
 }
 
-/// Auto-detect which LLM CLI is available.
+/// Auto-detect which LLM CLI is available. Only tools that already have a model
+/// configured are listed: `ollama run` needs a model name, and Arai does not
+/// choose models (see [`resolve_api_config`]).
 fn detect_llm_command() -> Option<String> {
-    let candidates = [
-        ("claude", "claude -p"),
-        ("ollama", "ollama run llama3.1"),
-        // No `-m`: `llm` then uses the default model the user configured in it.
-        ("llm", "llm"),
-    ];
+    let candidates = [("claude", "claude -p"), ("llm", "llm")];
 
     for (binary, full_cmd) in &candidates {
         if std::process::Command::new("which")
@@ -1366,7 +1406,13 @@ mod tests {
             {"id": 2, "action": "create", "timing": "tool_call", "tools": ["Write"], "allow_inverse": true}
         ]"#).unwrap();
 
-        let count = apply_classifications(&store, &guardrails, &classifications, &dir).unwrap();
+        let count = apply_classifications(
+            &store,
+            &guardrails,
+            &classifications,
+            ClassificationSource::Llm,
+        )
+        .unwrap();
         assert_eq!(count, 2, "both rules should be processed");
 
         // First rule should be enriched_by "llm-partial" (bad values fuzzy matched)
@@ -1453,9 +1499,26 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_api_config_defaults_model_when_unset() {
-        let config = resolve_api_config(Some("https://api.openai.com/v1"), None, None).unwrap();
-        assert_eq!(config.model, DEFAULT_OPENAI_MODEL);
+    fn test_resolve_api_config_has_no_built_in_endpoint_or_model() {
+        // Blank values count as unset, and the error names only what is missing.
+        for (url, model, missing) in [
+            (None, None, "No API endpoint or model configured"),
+            (None, Some("m"), "No API endpoint configured"),
+            (
+                Some("https://api.openai.com/v1"),
+                None,
+                "No API model configured",
+            ),
+            (
+                Some("http://localhost:11434/v1"),
+                Some(" "),
+                "No API model configured",
+            ),
+        ] {
+            let err = resolve_api_config(url, None, model).unwrap_err();
+            assert!(err.starts_with(missing), "{err}");
+            assert!(err.contains("ARAI_API_URL") && err.contains("ARAI_API_MODEL"));
+        }
     }
 
     fn request_body(url: &str, model: &str) -> serde_json::Value {
@@ -1468,24 +1531,11 @@ mod tests {
     }
 
     #[test]
-    fn test_chat_body_default_model_disables_reasoning_and_omits_temperature() {
-        for (url, model) in [
-            ("https://api.openai.com/v1", DEFAULT_OPENAI_MODEL),
-            ("https://openrouter.ai/api/v1", "openai/gpt-6-luna"),
-        ] {
-            let body = request_body(url, model);
-            assert_eq!(body["model"], model);
-            assert_eq!(body["reasoning_effort"], "none");
-            assert!(body.get("temperature").is_none());
-            assert_eq!(body["messages"][1]["content"], "classify this");
-        }
-    }
-
-    #[test]
-    fn test_chat_body_other_openai_model_keeps_its_own_defaults() {
-        let body = request_body("https://api.openai.com/v1", "gpt-6-astra");
+    fn test_chat_body_openai_endpoint_omits_temperature() {
+        let body = request_body("https://api.openai.com/v1", "some-model");
+        assert_eq!(body["model"], "some-model");
+        assert_eq!(body["messages"][1]["content"], "classify this");
         assert!(body.get("temperature").is_none());
-        assert!(body.get("reasoning_effort").is_none());
     }
 
     #[test]
@@ -1496,16 +1546,7 @@ mod tests {
         ] {
             let body = request_body(url, model);
             assert_eq!(body["temperature"], 0.0);
-            assert!(body.get("reasoning_effort").is_none());
         }
-    }
-
-    #[test]
-    fn test_resolve_api_config_no_config() {
-        // No URL, no key, no Ollama → should error
-        let result = resolve_api_config(None, None, None);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("No API endpoint configured"));
     }
 
     #[test]
@@ -1544,13 +1585,82 @@ mod tests {
 
         // Simulate API response content (the string that would be in choices[0].message.content)
         let response = r#"[{"id": 1, "action": "execute", "timing": "tool_call", "tools": ["Bash"], "allow_inverse": false}]"#;
-        let count = parse_and_apply(&store, &guardrails, response, &dir).unwrap();
+        let count = parse_and_apply(
+            &store,
+            &guardrails,
+            response,
+            ClassificationSource::Llm,
+            &dir,
+        )
+        .unwrap();
         assert_eq!(count, 1);
 
         let intent = store.get_rule_intent(1).unwrap().unwrap();
         assert_eq!(intent.action, Action::Execute);
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn intent(timing: crate::intent::Timing, tools: &[&str], predicate: &str) -> RuleIntent {
+        RuleIntent {
+            action: Action::General,
+            timing,
+            tools: tools.iter().map(|t| t.to_string()).collect(),
+            allow_inverse: false,
+            enriched_by: "test".to_string(),
+            severity: crate::intent::Severity::from_predicate(predicate),
+        }
+    }
+
+    #[test]
+    fn llm_answer_cannot_switch_off_or_narrow_a_blocking_rule() {
+        use crate::intent::{is_inert, tool_matches_intent, Timing};
+        let mut g = dummy_guardrail();
+        g.predicate = "never".to_string();
+        g.intent = Some(intent(Timing::ToolCall, &["Edit"], "never"));
+
+        let mut answer = intent(Timing::Principle, &["Bash"], "never");
+        answer.allow_inverse = true;
+        assert!(keep_blocking_coverage(&g, &mut answer));
+        assert!(!is_inert(&answer));
+        // MultiEdit is covered through Edit, unless allow_inverse excludes it.
+        for tool in ["Edit", "MultiEdit", "Bash"] {
+            assert!(tool_matches_intent(&answer, tool), "{tool}");
+        }
+    }
+
+    #[test]
+    fn llm_answer_may_widen_a_blocking_rule() {
+        use crate::intent::Timing;
+        let mut g = dummy_guardrail();
+        g.predicate = "never".to_string();
+
+        g.intent = Some(intent(Timing::ToolCall, &["Bash"], "never"));
+        let mut answer = intent(Timing::ToolCall, &["*"], "never");
+        assert!(!keep_blocking_coverage(&g, &mut answer));
+        assert_eq!(answer.tools, ["*"]);
+
+        // A rule that never fired has no coverage to protect.
+        g.intent = Some(intent(Timing::Principle, &["*"], "never"));
+        let mut answer = intent(Timing::ToolCall, &["Bash"], "never");
+        assert!(!keep_blocking_coverage(&g, &mut answer));
+        assert_eq!(answer.tools, ["Bash"]);
+    }
+
+    #[test]
+    fn coverage_guard_follows_effective_severity() {
+        use crate::intent::{Severity, Timing};
+        let mut g = dummy_guardrail();
+        g.intent = Some(intent(Timing::ToolCall, &["Bash"], "requires"));
+        let answer = || intent(Timing::Principle, &["*"], "requires");
+        assert!(
+            !keep_blocking_coverage(&g, &mut answer()),
+            "advice is not protected"
+        );
+
+        // `arai severity <rule> block` makes the same rule blocking.
+        g.intent.as_mut().unwrap().severity = Severity::Block;
+        assert!(keep_blocking_coverage(&g, &mut answer()));
     }
 
     fn dummy_guardrail() -> crate::store::Guardrail {
@@ -1586,7 +1696,7 @@ mod tests {
     #[test]
     fn classify_cli_locality_known_remote() {
         assert_eq!(classify_cli_locality("claude -p"), Some(false));
-        assert_eq!(classify_cli_locality("llm -m gpt-6-luna"), Some(false));
+        assert_eq!(classify_cli_locality("llm -m some-model"), Some(false));
     }
 
     #[test]
