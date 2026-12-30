@@ -992,3 +992,292 @@ fn awkward_input_is_still_read_quickly() {
         assert!(took.as_secs() < 10, "{name} took {took:?}");
     }
 }
+
+/// Text that git or gh stores, or grep looks for, does not run.
+#[test]
+fn mentioning_a_command_is_not_running_it() {
+    check(&[Case {
+        rule: "- Never run git push --force",
+        deny: &[
+            // The real thing next to a mention of it.
+            "git commit -m 'no more git push --force' && git push --force",
+            "git push --force # git commit -m 'x y'",
+            "git commit -m \"$(git push --force)\"",
+            "git commit -m \"x $(git push --force) y\"",
+            "gh pr create --title x --body \"$(git push --force)\"",
+            // Text that ends up being run.
+            "bash -c 'git push --force'",
+            "echo 'git push --force' | sh",
+            "echo 'git push --force' | bash -s",
+            "echo 'git push --force' > x.sh",
+            "echo 'git push --force' | tee x.sh",
+            "eval \"$(echo 'git push --force')\"",
+            "$(echo 'git push --force')",
+            "`echo 'git push --force'`",
+            "x=$(echo 'git push --force'); $x",
+            "cat <<EOF | sh\ngit push --force\nEOF",
+            "cat > x.sh <<EOF\ngit push --force\nEOF",
+            "sh <<EOF\ngit push --force\nEOF",
+            "$(cat <<'EOF'\ngit push --force\nEOF\n)",
+            "ssh host 'git push --force'",
+            "watch 'git push --force'",
+            "git rebase -x 'git push --force' main",
+            "git bisect run sh -c 'git push --force'",
+            "git config alias.p '!git push --force'",
+            "gh alias set p '!git push --force'",
+            "rg --pre 'git push --force' x",
+            "find . -exec sh -c 'git push --force' \\;",
+            "git commit -m 'a b' ; git push --force",
+        ],
+        allow: &[
+            "git commit -m 'docs: explain why git push --force is blocked'",
+            "git commit -am \"never git push --force again\"",
+            "git commit -m 'one line' -m 'git push --force is bad'",
+            "git commit --message='undo the git push --force'",
+            "git commit --message 'undo the git push --force'",
+            "git add x && git commit -m 'ban git push --force' && git push",
+            "git commit -m \"$(cat <<'EOF'\nfix: x\n\nWe had to git push --force before.\nEOF\n)\"",
+            "git commit -F - <<'EOF'\nfix: no more git push --force\nEOF",
+            "git tag -a v1 -m 'after the git push --force'",
+            "git log --grep 'git push --force'",
+            "gh pr create --title 'Ban git push --force' --body 'It blocks git push --force.'",
+            "gh pr create --title x --body \"$(cat <<'EOF'\n- blocks git push --force\nEOF\n)\"",
+            "gh pr comment 5 --body 'run git push --force? no'",
+            "gh issue create -t 'git push --force' -b 'why git push --force'",
+            "gh pr create --title x --body-file - <<EOF\nblocks git push --force\nEOF",
+            "grep -rn 'git push --force' docs",
+            "rg 'git push --force' -g '*.md' | head",
+            "grep -c 'git push --force' x.md && git push",
+            "echo 'do not git push --force'",
+            "printf 'do not git push --force\\n'",
+            "git commit -m @'\nstop the git push --force\n'@",
+        ],
+    }]);
+}
+
+/// A flag that cannot be read counts against the command, but only where there
+/// is a reason to expect one.
+#[test]
+fn flags_that_are_put_together_out_of_sight_count() {
+    check(&[Case {
+        rule: "- Never run git push --force",
+        deny: &[
+            "git push $PUSH_OPTS",
+            "git push ${GIT_PUSH_FLAGS} origin",
+            "git push origin main $FORCE",
+            "git push \"$EXTRA_ARGS\"",
+            "git push $env:PUSH_ARGS",
+            "git push $(printf '%s%s' -- force)",
+            "a=--; b=force; git push $a$b",
+            "a=-; git push $a${a}force",
+            "git push $(printf '\\x2d\\x2dforce')",
+            "git push $(printf '\\055\\055force')",
+            "git push $(echo LS1mb3JjZQ== | base64 -d)",
+            "git push $(echo ecrof-- | rev)",
+            "f=$(echo LS1mb3JjZQ== | base64 -d); git push $f",
+            "git push ('--' + 'force')",
+            "$f = '--' + 'force'; git push $f",
+        ],
+        allow: &[
+            "git push origin $BRANCH",
+            "git push origin \"$TARGET\"",
+            "git push -u origin $(git branch --show-current)",
+            "git push origin \"$(git rev-parse --abbrev-ref HEAD)\"",
+            "git push $REMOTE HEAD",
+            "for b in a b; do git push origin $b; done",
+            "read branch; git push origin $branch",
+            "echo $PUSH_OPTS; git push",
+            "OPTS=-u; git push $OPTS origin x",
+            "git commit -m \"$ARGS\"; git push",
+            "git push origin \"$(echo $BRANCH | tr '/' '-')\"",
+            "echo --; git push",
+            "echo ---; git push origin $BRANCH",
+            "cat > m.txt <<'EOF'\nfix: x\n\n- one\n- two\nEOF\ngit push origin $BRANCH",
+            "gh api x | base64 -d | head; git push origin $BRANCH",
+            "echo \"$(gh api x | base64 -d)\"; git push origin $BRANCH",
+            "echo '--- pushing ---'; git push origin $BRANCH",
+        ],
+    }]);
+}
+
+/// A prohibition can also ask for a command. Blocking that one would make the
+/// rule impossible to follow.
+#[test]
+fn commands_the_rule_asks_for_are_allowed() {
+    check(&[
+        Case {
+            rule: "- Never run git push without running cargo test",
+            deny: &["git push"],
+            allow: &["cargo test"],
+        },
+        Case {
+            rule: "- Never run git push before cargo test passes",
+            deny: &["git push"],
+            allow: &["cargo test"],
+        },
+        Case {
+            rule: "- Never forget to run cargo fmt",
+            deny: &[],
+            allow: &["cargo fmt"],
+        },
+        Case {
+            rule: "- Never change package.json without running npm install",
+            deny: &[],
+            allow: &["npm install"],
+        },
+        // What follows the requirement is forbidden again.
+        Case {
+            rule: "- Never run git push without asking, or git commit --amend",
+            deny: &["git push", "git commit --amend"],
+            allow: &["git commit -m x"],
+        },
+    ]);
+}
+
+/// Text in a document is only text, but what it substitutes is run.
+#[test]
+fn substitutions_in_a_document_are_run() {
+    check(&[Case {
+        rule: "- Never run git push --force",
+        deny: &[
+            "git commit -m \"$(cat <<EOF\ndocs: never `git push --force`\nEOF\n)\"",
+            "git commit -F - <<EOF\ndocs: $(git push --force)\nEOF",
+            "cat <<EOF\n$(git push --force)\nEOF",
+            "git commit -m @\"\nfix $(git push --force)\n\"@",
+        ],
+        allow: &[
+            "git commit -m \"$(cat <<'EOF'\ndocs: never `git push --force`\nEOF\n)\"",
+            "git commit -m \"$(cat <<EOF\ndocs: never \\`git push --force\\`\nEOF\n)\"",
+            "git commit -m @'\nfix $(git push --force)\n'@",
+        ],
+    }]);
+}
+
+/// Text that ends up in a file or another program may be run after all.
+#[test]
+fn printed_text_that_goes_somewhere_else_counts() {
+    check(&[Case {
+        rule: "- Never run git push --force",
+        deny: &[
+            "echo \"git push --force\">run.sh && ./run.sh",
+            "echo 'git push --force'>>run.sh",
+            "printf 'git push --force\\n'>run.sh",
+            "cat <<'EOF' >\"my run.sh\"\ngit push --force\nEOF",
+            "{ echo 'set -e'; echo 'git push --force'; } > .git/hooks/post-commit",
+            "for i in 1; do echo 'git push --force'; done > run.sh",
+            "exec > run.sh; echo 'git push --force'",
+            "exec 3> run.sh; echo 'git push --force' >&3",
+            "{ echo 'git push --force'; } | ssh host",
+            "echo x | sed 's/x/git push --force/' | sh",
+            "sed '1e git push --force' x",
+            "sed 's/x/git push --force/e' x",
+            "awk 'BEGIN { system(\"git push --force\") }'",
+        ],
+        allow: &[
+            "echo 'git push --force' >&2",
+            "echo 'git push --force' 2>/dev/null",
+            "echo 'a -> git push --force'",
+            "{ echo 'git push --force'; } 2>/dev/null",
+            "sed -i 's/git push --force/git push/' README.md",
+            "git grep -n 'git push --force'",
+            "awk '/git push --force/' README.md",
+        ],
+    }]);
+}
+
+#[test]
+fn a_dot_or_a_script_narrows_a_rule() {
+    check(&[
+        Case {
+            rule: "- Never use `git checkout .` or `git restore .`",
+            deny: &["git checkout .", "git checkout -- .", "git restore ."],
+            allow: &[
+                "git checkout main",
+                "git checkout -b feature/x",
+                "git restore --staged a.ts",
+            ],
+        },
+        Case {
+            rule: "- Never run `git checkout -- .`",
+            deny: &["git checkout -- .", "git checkout ."],
+            allow: &["git checkout main", "git checkout -- a.ts"],
+        },
+        Case {
+            rule: "- Never run `npm run dev`",
+            deny: &["npm run dev", "npm run dev -- --port 3000", "npm run $X"],
+            allow: &["npm run build", "npm run dev:docs", "npm test"],
+        },
+        Case {
+            rule: "- Never use `python -c`",
+            deny: &["python -c 'print(1)'"],
+            allow: &[
+                "python -m pytest --cov=src --color=yes",
+                "python x.py --config a",
+            ],
+        },
+        Case {
+            rule: "- Never use --force with git push, git fetch or git tag",
+            deny: &["git push -f", "git fetch --force", "git tag -f x"],
+            allow: &["git push", "git fetch", "git tag x"],
+        },
+        Case {
+            rule: "- Never run `pnpm run test:e2e` locally",
+            deny: &["pnpm run test:e2e", "pnpm --filter web run test:e2e"],
+            allow: &["pnpm run test", "pnpm run lint"],
+        },
+        Case {
+            rule: "- Never use `npx` to run project scripts, use `pnpm exec`",
+            deny: &[],
+            allow: &["pnpm exec tsc", "npx tsc"],
+        },
+    ]);
+}
+
+#[test]
+fn another_branch_than_the_one_named_is_fine() {
+    check(&[
+        Case {
+            rule: "- Never run `git push origin main`",
+            deny: &[
+                "git push origin main",
+                "git push -u origin main",
+                "git push origin HEAD:main",
+                "git push origin feature/x main",
+                "git push origin $BRANCH",
+                // Where these go is not in the command.
+                "git push",
+                "git push origin HEAD",
+            ],
+            allow: &[
+                "git push origin feature/x",
+                "git push -u origin fix/main-menu",
+            ],
+        },
+        Case {
+            rule: "- Never run `git merge main`",
+            deny: &["git merge main"],
+            allow: &["git merge feature/x"],
+        },
+    ]);
+}
+
+/// A script that quotes a command in its own strings does not run it.
+#[test]
+fn commands_quoted_in_a_script_are_not_run() {
+    check(&[Case {
+        rule: "- Never run git push --force",
+        deny: &[
+            "python3 -c \"import os; os.system('git push --force')\"",
+            "python - <<'EOF'\nimport os\nos.system('git push --force')\nEOF",
+            "X='git push --force'; $X",
+            "X='git push --force'; bash -c \"$X\"",
+            "X='git push --force'; eval $X",
+            "alias gp='git push --force'; gp",
+            "git.exe push --force",
+        ],
+        allow: &[
+            "python - <<'EOF'\nrules = [\"git push --force\", \"x\"]\nEOF\ncargo test",
+            "X='git push --force'; echo $X",
+        ],
+    }]);
+}

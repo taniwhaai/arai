@@ -467,23 +467,20 @@ pub fn match_hook(hook: &Value, cfg: &Config, db: &Store) -> Result<HookMatch, S
     enrich_hook_terms_from_graph(&mut terms, &tool_name, &tool_input, hook, cfg, db);
 
     let is_timing_event = event == "UserPromptSubmit";
-    if terms.is_empty() && !is_timing_event {
+    let action = crate::rule_target::ToolAction::new(
+        &tool_name,
+        &tool_input,
+        hook.get("cwd").and_then(Value::as_str),
+        &cfg.project_root.to_string_lossy(),
+    );
+    // `rm -rf x` and `.env` have no terms, but rules can name them.
+    if terms.is_empty() && !is_timing_event && !action.names_something() {
         return Ok(out);
     }
 
     out.terms = terms.clone();
 
-    let scopes = db.source_scopes().map_err(|e| e.to_string())?;
-    let all_guardrails: Vec<_> = db
-        .load_guardrails()
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|guard| {
-            scopes
-                .get(&guard.file_path)
-                .is_none_or(|scope| scope.matches(&guard.file_path, cfg, hook))
-        })
-        .collect();
+    let all_guardrails = rules_in_scope(hook, cfg, db)?;
 
     // UserPromptSubmit: brief summary of active domain guardrails
     if event == "UserPromptSubmit" {
@@ -503,12 +500,11 @@ pub fn match_hook(hook: &Value, cfg: &Config, db: &Store) -> Result<HookMatch, S
     }
 
     let command_phrases = guardrails::extract_command_phrases(&tool_name, &tool_input);
-    let command = crate::command_match::ShellCommand::from_tool_input(&tool_name, &tool_input);
-    let matched = guardrails::match_guardrails_for_command(
+    let matched = guardrails::match_guardrails_for_action(
         &all_guardrails,
         &terms,
         &command_phrases,
-        command.as_ref(),
+        Some(&action),
         &tool_name,
         &event,
     );
@@ -532,6 +528,22 @@ pub fn match_hook(hook: &Value, cfg: &Config, db: &Store) -> Result<HookMatch, S
 
     out.matched = matched;
     Ok(out)
+}
+
+/// Active rules whose instruction file covers what `hook` works on.
+pub(crate) fn rules_in_scope(
+    hook: &Value,
+    cfg: &Config,
+    db: &Store,
+) -> Result<Vec<Guardrail>, String> {
+    let scopes = db.source_scopes().map_err(|e| e.to_string())?;
+    let mut rules = db.load_guardrails().map_err(|e| e.to_string())?;
+    rules.retain(|guard| {
+        scopes
+            .get(&guard.file_path)
+            .is_none_or(|scope| scope.matches(&guard.file_path, cfg, hook))
+    });
+    Ok(rules)
 }
 
 /// Code scans store native absolute directory paths. Resolve only the lookup

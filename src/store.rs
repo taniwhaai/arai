@@ -287,7 +287,13 @@ impl Store {
                 [&guard.file_path],
                 |r| r.get(0),
             )?;
-            if owned && guard.intent.is_none() {
+            // The file may be unchanged while a newer Arai classifies its
+            // rules differently.  Imported and LLM classifications stay.
+            let by_us = guard
+                .intent
+                .as_ref()
+                .is_none_or(|intent| intent.enriched_by == "taxonomy");
+            if owned && by_us {
                 let intent = crate::intent::classify_rule_with_subject(
                     &guard.predicate,
                     &guard.object,

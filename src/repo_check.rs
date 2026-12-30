@@ -11,7 +11,8 @@
 
 use crate::config::Config;
 use crate::hooks;
-use crate::intent::Severity;
+use crate::intent::{self, Severity};
+use crate::rule_target;
 use crate::store::{Guardrail, Store};
 use serde_json::json;
 
@@ -341,7 +342,16 @@ pub fn check_diff(diff: &str, cfg: &Config, db: &Store) -> Result<CheckDiffRepor
                 "tool_input": action_input,
                 "cwd": cfg.project_root,
             });
-            for (guard, score) in hooks::match_hook(&hook, cfg, db)?.matched {
+            for (mut guard, score) in hooks::match_hook(&hook, cfg, db)?.matched {
+                // Lockfiles and generated code are changed by the tools that
+                // own them, so report the change without failing on it.
+                if rule_target::is_edit_rule(&guard.predicate, &guard.object) {
+                    if let Some(intent) = guard.intent.as_mut() {
+                        if intent.severity == Severity::Block {
+                            intent.severity = Severity::Warn;
+                        }
+                    }
+                }
                 if let Some((_, previous)) = matches
                     .iter_mut()
                     .find(|(previous, _)| previous.triple_id == guard.triple_id)
@@ -350,6 +360,17 @@ pub fn check_diff(diff: &str, cfg: &Config, db: &Store) -> Result<CheckDiffRepor
                 } else {
                     matches.push((guard, score));
                 }
+            }
+        }
+        // The one thing a diff shows and a hook may not: `git add .` does not
+        // say that it stages `.env`.
+        let hook = json!({"tool_name": "Write", "tool_input": {"file_path": change.path}});
+        let root = cfg.project_root.to_string_lossy();
+        for guard in hooks::rules_in_scope(&hook, cfg, db)? {
+            let active = guard.intent.as_ref().is_none_or(|i| !intent::is_inert(i));
+            let (predicate, object) = (&guard.predicate, &guard.object);
+            if active && rule_target::forbids_commit(predicate, object, &change.path, &root) {
+                matches.push((guard, 100));
             }
         }
         matches.sort_by_key(|(_, score)| std::cmp::Reverse(*score));

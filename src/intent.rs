@@ -429,12 +429,54 @@ pub fn classify_rule(predicate: &str, object: &str) -> RuleIntent {
 
 /// Classify a rule into structured intent (Tier 1, taxonomy-based).
 ///
+/// A prohibition that names a command, a program or a file outright is about
+/// that, whatever verb it uses ("never use git stash", "never edit
+/// package-lock.json").  Other rules are classified by their wording, see
+/// [`classify_by_wording`].  Pass the rule's subject when available, it
+/// participates in the known-tool check.
+pub fn classify_rule_with_subject(
+    predicate: &str,
+    object: &str,
+    subject: Option<&str>,
+) -> RuleIntent {
+    let mut intent = classify_by_wording(predicate, object, subject);
+    let target = crate::rule_target::read(predicate, object);
+    if let Some(target) = &target {
+        let (action, tools) = target.scope();
+        intent.allow_inverse = action == Action::Create;
+        intent.action = action;
+        intent.timing = Timing::ToolCall;
+        intent.tools = tools.into_iter().map(str::to_string).collect();
+    } else if intent.timing == Timing::ToolCall
+        && intent.action != Action::Execute
+        && !is_prohibition(predicate)
+        && crate::rule_target::runs_command(object)
+    {
+        // The verb in "always run docker compose up" is not "compose".
+        intent.action = Action::Execute;
+        intent.tools = vec!["Bash".to_string()];
+        intent.allow_inverse = false;
+    }
+    // "Never forget to run cargo fmt" must not block `cargo fmt`, and "never
+    // run rm -rf without asking" under "Git" must not block git.
+    if intent.timing == Timing::ToolCall
+        && intent.action == Action::Execute
+        && is_prohibition(predicate)
+        && (crate::command_match::only_requires(object)
+            || (target.is_none() && crate::rule_target::is_about_other_program(object)))
+    {
+        intent.timing = Timing::Principle;
+    }
+    intent
+}
+
+/// Classify a rule by its verb.
+///
 /// Scores the object text against the creation / modification / execution
 /// phrase taxonomies to pick an [`Action`], derives [`Timing`] (rules that
 /// reference a known tool always fire on tool calls), maps the action to a
-/// tool scope, and derives [`Severity`] from the predicate.  Pass the rule's
-/// subject when available — it participates in the known-tool check.
-pub fn classify_rule_with_subject(
+/// tool scope, and derives [`Severity`] from the predicate.
+pub(crate) fn classify_by_wording(
     predicate: &str,
     object: &str,
     subject: Option<&str>,

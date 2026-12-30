@@ -48,10 +48,59 @@ to it:
   means, it counts as a match.
 - **"Without" works the other way round.** "Never run npm publish without
   --dry-run" allows only `npm publish --dry-run`.
-- **When Arai cannot tell, it denies.** That includes unbalanced quotes and
-  flags held in a variable (`git push $OPTS` after `OPTS=--force`).
+- **When Arai cannot tell, it denies.** That includes unbalanced quotes,
+  flags held in a variable (`git push $OPTS` after `OPTS=--force`, or
+  `git push $PUSH_OPTS` when nothing in the command sets it), and flags put
+  together or decoded while the command runs.
+- **Mentioning a command is not running it.** A commit message, pull request
+  text, search pattern or `echo` that contains `git push --force` is allowed,
+  unless the command also evaluates text, for example with `bash -c` or
+  `| sh`.
 - **Rules that require something** (`always`, `requires`) still fire on the
   whole command, because a missing flag is what they are about.
+
+### Which rules can block
+
+A prohibition (`never`, `do not`, `must not`) can block when it names one of
+these outright:
+
+| It names | Example | Denied | Allowed |
+|----------|---------|--------|---------|
+| A command | Never use `git stash` | `git stash pop` | `git status` |
+| A program | Don't use npm, use pnpm | `npm ci` | `pnpm install` |
+| A flag | Never use `--no-verify` when committing | `git commit -n` | `git commit` |
+| A file or folder to leave alone | Never edit `package-lock.json` | editing it, or `sed -i`, `>`, `cp` and `mv` onto it | reading it, `npm install` |
+| A file to keep out of git | Never commit `.env` files | `git add .env.local` | `git add .env.example` |
+
+Everything else stays documentary: Arai reports it in `arai scan`, and it
+never fires. That is deliberate, because a wrong guess blocks real work:
+
+- **Conditions:** "Never edit CHANGELOG.md without asking". Arai cannot see
+  whether you were asked.
+- **Things a tool call does not show:** "Never commit secrets".
+- **Vague targets:** "Never use python for scripts", "Never delete migration
+  files", "Never force-push to main".
+
+To make such a rule enforceable, name the command, program or file.
+
+Some details worth knowing:
+
+- **Lists work.** "Never run `rm -rf`, `sudo`, or `chmod 777`" covers all three.
+- **Package runners do not hide a command.** A rule about `prisma migrate
+  reset` also covers `npx prisma migrate reset`.
+- **"Create a new one instead" is respected.** "Never edit files in
+  `migrations/` - create a new migration instead" lets new files through.
+- **Not checked:** `cp` and `mv` into a protected *folder*, files that a
+  program changes by itself, and `git add .` picking up a file you keep out of
+  git (`arai check-diff --cached` does catch that one).
+- **Scripts in other languages are read as text.** A Python or Node script
+  that contains `git push --force` in a string can be denied even if it never
+  runs it, and one that builds the command from separate pieces, such as
+  `["git", "push", "--force"]`, is not caught.
+
+Rules that an older Arai stored as documentary are read again at the next
+scan, so an upgrade can start enforcing rules you already have. `arai status`
+shows which. To see it coming, run with `ARAI_DENY_MODE=off` first.
 
 Check a rule from both sides with [`arai why`](#arai-why--explain-before-you-commit):
 one command it must stop, and a similar one it must let through.
@@ -119,6 +168,11 @@ Added files synthesise a `Write`; modified and renamed files synthesise an
 `Edit`. Any Block-severity match exits 1. Warn/inform matches print and
 exit 0. No matches: silent, exit 0. Bypass the local hook with
 `git commit --no-verify`.
+
+Rules about editing a file ("Never edit package-lock.json") only warn here,
+because a diff does not show whether you or your package manager changed it.
+Rules about committing a file ("Never commit .env files") do block, so they
+also cover `git add .`.
 
 Deleted files are reported but not matched — the canonical schema has no
 "this path went away" shape yet (see `docs/repo-layer-scope.md`).

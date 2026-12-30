@@ -226,8 +226,9 @@ fn extract_tokens_from_segment(segment: &str, terms: &mut Vec<String>) {
 }
 
 fn classify_token(token: &str, terms: &mut Vec<String>) {
-    // Strip path prefixes
+    // Strip path prefixes, and the `!` of an alias: `alias.p '!git push'`
     let base = token.rsplit('/').next().unwrap_or(token);
+    let base = base.trim_start_matches('!');
     let lower = base.to_lowercase();
 
     // Skip flags
@@ -449,12 +450,18 @@ fn extract_phrases_from_segment(segment: &str, phrases: &mut Vec<String>) {
                 .collect::<Vec<_>>()
         })
         .collect();
+    phrases_in_words(&raw_tokens, phrases);
+}
+
+/// [`extract_phrases_from_segment`] for words that are already split.
+pub(crate) fn phrases_in_words(raw_tokens: &[String], phrases: &mut Vec<String>) {
     let mut i = 0;
     while i + 1 < raw_tokens.len() {
         let tool = raw_tokens[i]
             .rsplit(['/', '\\'])
             .next()
             .unwrap_or(&raw_tokens[i])
+            .trim_start_matches('!')
             .to_lowercase();
         if KNOWN_TOOLS.contains(&tool.as_str()) {
             let mut j = i + 1;
@@ -543,7 +550,7 @@ pub fn match_guardrails(
     tool_name: &str,
     hook_event: &str,
 ) -> Vec<(Guardrail, u8)> {
-    match_guardrails_for_command(
+    match_guardrails_for_action(
         guardrails,
         terms,
         command_phrases,
@@ -557,11 +564,11 @@ pub fn match_guardrails(
 /// naming flags or a nested subcommand only fires when the command uses them.
 /// Affirmative rules are unaffected: "always pass --locked" matters most when
 /// the flag is missing.
-pub(crate) fn match_guardrails_for_command(
+pub(crate) fn match_guardrails_for_action(
     guardrails: &[Guardrail],
     terms: &[String],
     command_phrases: &[String],
-    command: Option<&crate::command_match::ShellCommand>,
+    action: Option<&crate::rule_target::ToolAction>,
     tool_name: &str,
     hook_event: &str,
 ) -> Vec<(Guardrail, u8)> {
@@ -593,7 +600,23 @@ pub(crate) fn match_guardrails_for_command(
 
     let mut matched: Vec<(Guardrail, usize)> = pre_filtered
         .iter()
-        .filter(|g| {
+        .map(|g| (*g, crate::rule_target::read(&g.predicate, &g.object)))
+        .filter(|(g, target)| {
+            // A rule that names its target is compared with the call itself,
+            // so its subject (often just the section heading) says nothing.
+            // Without the call, only its wording is left to go by.
+            let by_subject = |terms: &[String]| match (target, action) {
+                (Some(_), Some(_)) => true,
+                (Some(_), None) => {
+                    subject_matches_terms(&g.subject, terms)
+                        && !crate::intent::is_inert(&crate::intent::classify_by_wording(
+                            &g.predicate,
+                            &g.object,
+                            Some(&g.subject),
+                        ))
+                }
+                (None, _) => subject_matches_terms(&g.subject, terms),
+            };
             // Check timing — only fire rules meant for this hook event.  Intent
             // is already attached to the guardrail by `load_guardrails` (LEFT
             // JOIN), so no per-rule DB round trip here.
@@ -605,8 +628,7 @@ pub(crate) fn match_guardrails_for_command(
 
                 // For tool-call-timed rules, also check subject and tool scope
                 if intent.timing == crate::intent::Timing::ToolCall {
-                    subject_matches_terms(&g.subject, terms)
-                        && crate::intent::tool_matches_intent(intent, tool_name)
+                    by_subject(terms) && crate::intent::tool_matches_intent(intent, tool_name)
                 } else {
                     true
                 }
@@ -614,23 +636,29 @@ pub(crate) fn match_guardrails_for_command(
                 if hook_event != "PreToolUse" {
                     return false;
                 }
-                subject_matches_terms(&g.subject, terms)
+                by_subject(terms)
             }
         })
-        .filter_map(|g| {
+        .filter_map(|(g, target)| {
+            if let (Some(target), Some(action)) = (&target, action) {
+                return target
+                    .matches(action, command_phrases)
+                    .then(|| (g.clone(), NAMED_TARGET_SCORE));
+            }
             // `None` means the rule names a specific command verb the
             // command doesn't perform — drop it rather than fire on
             // substring overlap from the subject alone.  See `relevance_score`
             // for the verb-mismatch and phrase-gate contracts.
             let score = relevance_score(&g.object, terms, command_phrases)?;
-            if let Some(command) = command {
+            if let Some(command) = action.and_then(|action| action.command.as_ref()) {
                 if crate::intent::is_prohibition(&g.predicate)
-                    && !crate::command_match::may_violate(
+                    && (!crate::command_match::may_violate(
                         &g.subject,
                         &g.object,
                         command,
                         command_phrases,
-                    )
+                    ) || (crate::rule_target::needs_sudo(&g.object)
+                        && command.runs(&["sudo"]).next().is_none()))
                 {
                     return None;
                 }
@@ -646,7 +674,7 @@ pub(crate) fn match_guardrails_for_command(
                 score
             };
 
-            Some(((*g).clone(), effective_score))
+            Some((g.clone(), effective_score))
         })
         .collect();
 
@@ -710,6 +738,10 @@ pub(crate) fn match_guardrails_for_command(
         })
         .collect()
 }
+
+/// Score of a rule whose named command or file is exactly what a call uses.
+/// Enough to count as a full match in [`relevance_percentage`].
+const NAMED_TARGET_SCORE: usize = 5;
 
 /// Convert raw relevance score into a confidence percentage (0-100).
 /// Combines term overlap ratio with the base rule confidence.

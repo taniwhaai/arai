@@ -15,7 +15,8 @@
 //!   rule keeps covering every push.
 //! * **Commands.** Flags that come out of a variable, text that cannot be
 //!   split reliably, and short flags of unknown meaning all count against the
-//!   command.
+//!   command.  Only arguments that are certainly prose, such as a commit
+//!   message, are not read as commands.
 //!
 //! It is not a shell.  It reads common POSIX and PowerShell syntax.
 
@@ -26,6 +27,13 @@ use crate::parser::KNOWN_TOOLS;
 
 /// Stands in for the output of `$(...)` or backticks inside a token.
 const SUBSTITUTED: char = '\u{1}';
+
+/// Private-use characters that tie a substitution or heredoc to the token it
+/// feeds.  They never leave [`ShellCommand::parse`].
+const MARKS: std::ops::RangeInclusive<char> = '\u{E000}'..='\u{F8FF}';
+
+/// Stands in for a `>` that is quoted, and so is not a redirect.
+const QUOTED_GREATER: char = '\u{2}';
 
 /// How deeply quoted command strings (`bash -c '...'`) are followed.
 const MAX_DEPTH: usize = 4;
@@ -60,7 +68,7 @@ const FLAGS: &[(&str, &str, &str)] = &[
     (
         "git",
         "checkout",
-        "force:f patch:p track:t quiet:q merge:m detach:d ours:2 theirs:3 orphan",
+        "all force:f patch:p track:t quiet:q merge:m detach:d ours:2 theirs:3 orphan",
     ),
     (
         "git",
@@ -113,7 +121,7 @@ const FLAGS: &[(&str, &str, &str)] = &[
     (
         "git",
         "restore",
-        "staged:S worktree:W source:s patch:p quiet:q merge:m ours:2 theirs:3",
+        "all staged:S worktree:W source:s patch:p quiet:q merge:m ours:2 theirs:3",
     ),
     ("git", "rm", "force:f dry-run:n quiet:q cached"),
     (
@@ -271,6 +279,28 @@ const FLAGS: &[(&str, &str, &str)] = &[
         "exitfirst:x verbose:v quiet:q maxfail pdb tb cov lf ff durations",
     ),
     (
+        "python",
+        "*",
+        "command:c module:m interactive:i unbuffered:u optimize:O isolated:I ignore-environment:E \
+         verbose:v quiet:q bytes-warning:b warnings:W version:V",
+    ),
+    (
+        "sed",
+        "*",
+        "in-place:i quiet:n silent:n expression:e file:f regexp-extended:E regexp-extended:r \
+         line-length:l separate:s unbuffered:u null-data:z",
+    ),
+    (
+        "chmod",
+        "*",
+        "recursive:R verbose:v changes:c silent:f quiet:f reference",
+    ),
+    (
+        "chown",
+        "*",
+        "recursive:R verbose:v changes:c silent:f quiet:f no-dereference:h reference",
+    ),
+    (
         "deno",
         "*",
         "allow-all:A allow-read:R allow-write:W allow-net:N allow-env:E allow-sys:S allow-run \
@@ -282,6 +312,95 @@ const FLAGS: &[(&str, &str, &str)] = &[
         "eval:e print:p require:r check:c interactive:i",
     ),
 ];
+
+/// Programs that hand the rest of their arguments to another program.
+const WRAPPERS: &[&str] = &[
+    "sudo",
+    "doas",
+    "env",
+    "nohup",
+    "nice",
+    "ionice",
+    "time",
+    "timeout",
+    "command",
+    "exec",
+    "builtin",
+    "xargs",
+    "stdbuf",
+    "setsid",
+    "watch",
+    "busybox",
+    "chronic",
+    "caffeinate",
+    "start-process",
+    "winpty",
+    "wsl",
+];
+
+/// Programs that fetch or find another program and run it: `npx prisma`.
+const RUNNERS: &[&str] = &["npx", "bunx", "pnpx", "uvx"];
+
+/// The same as a subcommand: `pnpm exec prisma`, `uv run pytest`.
+const RUNNER_SUBCOMMANDS: &[(&str, &[&str])] = &[
+    ("npm", &["exec", "x"]),
+    ("pnpm", &["exec", "dlx"]),
+    ("yarn", &["exec", "dlx"]),
+    ("bun", &["x"]),
+    ("bundle", &["exec"]),
+    ("uv", &["run"]),
+    ("poetry", &["run"]),
+    ("pipenv", &["run"]),
+    ("pdm", &["run"]),
+    ("rye", &["run"]),
+    ("hatch", &["run"]),
+];
+
+/// Programs that treat what follows `--` as names or patterns.
+const OPERANDS_AFTER_DASHES: &[&str] = &[
+    "git", "grep", "egrep", "fgrep", "rg", "ag", "ack", "cat", "ls", "rm", "cp", "mv", "mkdir",
+    "touch", "echo", "printf", "sed", "awk", "diff", "cargo", "pytest", "go", "node", "python",
+    "python3", "head", "tail", "less", "wc",
+];
+
+/// What is commonly run inside a container or over ssh.  After one of these
+/// the rest are its arguments.
+const REMOTE_COMMANDS: &[&str] = &[
+    "awk", "cat", "cp", "curl", "du", "echo", "find", "grep", "head", "ls", "mkdir", "mv", "ps",
+    "printf", "sed", "tail", "tar", "tee", "test", "touch", "which",
+];
+
+/// How many words after `ssh` or `docker exec` may be the program.
+const MAX_REMOTE_WORDS: usize = 8;
+
+/// Programs besides shells that run a string they are given.
+const STRING_RUNNERS: &[&str] = &[
+    "ssh",
+    "su",
+    "runuser",
+    "watch",
+    "concurrently",
+    "nodemon",
+    "tmux",
+    "screen",
+    "cmd",
+    "parallel",
+    "entr",
+    "script",
+    "flock",
+    "runas",
+    "start-process",
+    "wsl",
+];
+
+/// Programs that turn a file or an argument into shell commands with these
+/// words: `python -c "os.system('...')"`.
+const INTERPRETERS: &[&str] = &[
+    "awk", "gawk", "mawk", "python", "python3", "node", "perl", "ruby", "php", "deno", "bun",
+];
+
+/// Shell words that come before a program.
+const KEYWORDS: &[&str] = &["if", "then", "elif", "else", "while", "until", "do"];
 
 /// npm expands these for every command.
 const NPM_FLAGS: &str = "force:f global:g save:S save-dev:D save-exact:E save-optional:O \
@@ -324,11 +443,54 @@ const NESTED: &[(&str, &str, &str)] = &[
     ("uv", "pip", "install uninstall sync compile freeze list show tree check"),
 ];
 
+/// Other subcommands a rule may name.  Only used to tell a command ("never use
+/// git stash") from prose ("never use npm packages").
+const SUBCOMMANDS: &[(&str, &str)] = &[
+    ("alembic", "downgrade upgrade stamp revision merge"),
+    ("ansible", "all"),
+    ("apt", "install remove purge upgrade autoremove"),
+    ("brew", "install uninstall upgrade update"),
+    ("bun", "install i add remove update publish run test link x"),
+    ("bundle", "install update exec"),
+    ("cargo", "add bench build check clean clippy doc fix fmt install publish remove run test update yank"),
+    ("composer", "install require update"),
+    ("conda", "install create update remove"),
+    ("dnf", "install remove upgrade"),
+    ("docker", "build builder buildx compose container cp exec image kill login network prune ps pull push restart rm rmi run start stop swarm system tag volume"),
+    ("dotnet", "build publish run test ef"),
+    ("gh", "api auth gist issue pr release repo run secret workflow"),
+    ("git", "add am apply bisect branch checkout cherry-pick clean clone commit config fetch filter-branch filter-repo gc init merge mv notes pull push rebase reflog remote reset restore revert rm stash submodule subtree switch tag update-index update-ref worktree"),
+    ("go", "build fmt generate get install mod run test vet"),
+    ("helm", "delete install repo rollback uninstall upgrade"),
+    ("kubectl", "apply config cordon create delete drain edit exec patch port-forward replace rollout run scale"),
+    ("npm", "add audit ci dedupe exec i init install link prune publish rebuild remove run start test uninstall unpublish update upgrade version"),
+    ("pip", "download freeze install uninstall"),
+    ("pnpm", "add audit dlx exec i import install link patch prune publish remove run test unlink update up"),
+    ("poetry", "add install lock publish remove run update"),
+    ("snap", "install remove"),
+    ("terraform", "apply destroy import init plan refresh state taint untaint workspace"),
+    ("uv", "add lock pip publish remove run sync tool venv"),
+    ("yarn", "add dlx install link publish remove run test upgrade"),
+    ("yum", "install remove update"),
+];
+
+/// Whether `<tool> <word>` is a real command.
+pub(crate) fn is_subcommand(tool: &str, word: &str) -> bool {
+    SUBCOMMANDS
+        .iter()
+        .any(|(t, words)| *t == tool && listed(words, word))
+}
+
 fn nested_subcommands(tool: &str, sub: &str) -> &'static str {
     NESTED
         .iter()
         .find(|(t, s, _)| *t == tool && *s == sub)
         .map_or("", |(_, _, words)| words)
+}
+
+/// `down` in `docker compose down`.
+pub(crate) fn is_nested_subcommand(tool: &str, sub: &str, word: &str) -> bool {
+    listed(nested_subcommands(tool, sub), word)
 }
 
 fn listed(words: &str, word: &str) -> bool {
@@ -343,14 +505,14 @@ fn bare(word: &str) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct Flag {
-    double_dash: bool,
+pub(crate) struct Flag {
+    pub(crate) double_dash: bool,
     /// Name without dashes, in its original case.
-    name: String,
+    pub(crate) name: String,
     /// `client` in `--dry-run=client`.
     value: Option<String>,
     /// The name is built at run time (`--$MODE`), so it could be anything.
-    unknown: bool,
+    pub(crate) unknown: bool,
 }
 
 impl Flag {
@@ -363,8 +525,16 @@ impl Flag {
         }
     }
 
+    /// A flag that is put together where it cannot be read.
+    fn hidden() -> Self {
+        Flag {
+            unknown: true,
+            ..Flag::long("")
+        }
+    }
+
     /// The flag that `text` starts with.
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         let double_dash = text.starts_with("--");
         let rest = text.strip_prefix(if double_dash { "--" } else { "-" })?;
         let end = rest
@@ -451,7 +621,7 @@ fn unique(flags: impl IntoIterator<Item = Flag>) -> Vec<Flag> {
 }
 
 /// What the flags of one command mean.
-struct Terms<'a> {
+pub(crate) struct Terms<'a> {
     tool: &'a str,
     sub: &'a str,
     /// Long names with their short form, most specific table first.
@@ -459,7 +629,7 @@ struct Terms<'a> {
 }
 
 impl<'a> Terms<'a> {
-    fn new(tool: &'a str, sub: &'a str, nested: &str) -> Self {
+    pub(crate) fn new(tool: &'a str, sub: &'a str, nested: &str) -> Self {
         let mut known: Vec<(&str, Option<char>)> = Vec::new();
         for key in [format!("{sub} {nested}"), sub.to_string(), "*".to_string()] {
             let specific = known.len();
@@ -493,7 +663,7 @@ impl<'a> Terms<'a> {
 
     /// Whether `have` (from a command) is `want` (from a rule).  Strict
     /// comparison accepts only names and short forms that are certain.
-    fn same(&self, want: &Flag, have: &Flag, strict: bool) -> bool {
+    pub(crate) fn same(&self, want: &Flag, have: &Flag, strict: bool) -> bool {
         if have.unknown {
             return !strict;
         }
@@ -544,10 +714,45 @@ struct Segment {
     tokens: Vec<String>,
     /// Positions of known tools in `tokens`.
     tools: Vec<(usize, &'static str)>,
+    /// Words that stand where a program name goes.
+    programs: Vec<Named>,
+    /// Files that output is redirected to.
+    redirects: Vec<String>,
     /// False when the text around it could not be split reliably.
     readable: bool,
     /// Comes from inside a quoted string or heredoc.
     quoted: bool,
+    role: Role,
+}
+
+/// Whether a piece of text in a command is run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Role {
+    /// The command itself, or a string given to something like `bash -c`.
+    Runs,
+    /// Written to a file or given to a program that is not known to run it.
+    Perhaps,
+    /// A message, a search pattern, output on the screen.
+    Never,
+}
+
+/// How a program is reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Via {
+    Directly,
+    /// `python -m pytest`
+    Module,
+    /// `npx prisma`, `uv run python`
+    Runner,
+}
+
+/// A word that stands where a program name goes.
+#[derive(Debug)]
+struct Named {
+    at: usize,
+    /// Lower case, without a path or version.
+    name: String,
+    via: Via,
 }
 
 /// A shell command, split into segments.
@@ -560,22 +765,32 @@ pub(crate) struct ShellCommand {
     everywhere: Vec<Flag>,
     /// Flags that configuration or the environment switches on for a tool.
     ambient: Vec<(&'static str, Flag)>,
+    /// Variables that get their value in this command, lower case.
+    assigned: HashSet<String>,
     defines_function: bool,
     /// Runs text as a command (`| sh`, `eval`), which may be put together from
     /// several strings.
     evaluates: bool,
+    /// The same, going only by what is run: a shell, or a file written here.
+    starts_scripts: bool,
+    /// `<tool> <subcommand>` pairs outside prose, when some of the command is
+    /// prose: `git commit -m "undo the git push"` only does the first.
+    spoken: Option<Vec<String>>,
 }
 
 /// One use of a tool in a [`Segment`].
-struct Use<'a> {
+pub(crate) struct Use<'a> {
     tool: &'a str,
     /// Everything after the tool name.
-    args: &'a [String],
+    pub(crate) args: &'a [String],
     /// Where in `args` the subcommand's own arguments start.
     own: usize,
     after_xargs: bool,
     readable: bool,
     quoted: bool,
+    pub(crate) via: Via,
+    /// It is run, and not only written about.
+    runs: bool,
 }
 
 impl ShellCommand {
@@ -597,49 +812,254 @@ impl ShellCommand {
             ..ShellCommand::default()
         };
         let mut seen = HashSet::new();
-        let mut pending = vec![(input.to_string(), 0)];
-        while let Some((text, depth)) = pending.pop() {
-            if !seen.insert(text.clone()) {
-                continue;
-            }
-            // `\` and the backtick mean different things to POSIX shells and
-            // PowerShell, and nothing says which one will run this.
-            let posix = split(&text, false);
-            let powershell = text
-                .contains(['\\', '`'])
-                .then(|| split(&text, true))
-                .filter(|split| split.readable);
-            for split in [Some(posix), powershell].into_iter().flatten() {
-                let mut nested = split.documents;
-                for (text, is_list) in &split.segments {
-                    let tokens = shell_tokenize(text);
-                    if *is_list {
-                        command
-                            .carried
-                            .extend(tokens.iter().flat_map(|t| flags_in(t)));
+        let mut pending = vec![(input.to_string(), 0, Role::Runs)];
+        // Arguments that are prose, unless something here runs text.
+        let mut prose: Vec<(String, usize, Role)> = Vec::new();
+        loop {
+            while let Some((text, depth, role)) = pending.pop() {
+                if !seen.insert((text.clone(), role)) {
+                    continue;
+                }
+                // `\` and the backtick mean different things to POSIX shells
+                // and PowerShell, and nothing says which one will run this.
+                let posix = split(&text, false);
+                let powershell = text
+                    .contains(['\\', '`'])
+                    .then(|| split(&text, true))
+                    .filter(|split| split.readable);
+                for split in [Some(posix), powershell].into_iter().flatten() {
+                    for (text, found) in command.read(split, depth > 0, role) {
+                        if depth < MAX_DEPTH {
+                            let list = match found {
+                                Role::Never => &mut prose,
+                                _ => &mut pending,
+                            };
+                            list.push((text, depth + 1, found));
+                        }
                     }
-                    collect_carried(&tokens, &mut command.carried);
-                    collect_ambient(&tokens, &mut command.ambient);
-                    // `bash -c '...'`, `eval "..."`.  Which strings get
-                    // executed is not knowable, so all of them are read.
-                    nested.extend(
-                        tokens
-                            .iter()
-                            .filter(|t| t.contains(char::is_whitespace))
-                            .cloned(),
-                    );
-                    command.evaluates |= tokens.iter().any(|t| runs_text(t));
-                    command
-                        .segments
-                        .push(Segment::new(tokens, split.readable, depth > 0));
-                }
-                if depth < MAX_DEPTH {
-                    pending.extend(nested.into_iter().map(|text| (text, depth + 1)));
                 }
             }
+            if !command.evaluates || prose.is_empty() {
+                break;
+            }
+            // Those that are still prose do not count as run.
+            pending.append(&mut prose);
+        }
+        if !prose.is_empty() {
+            let mut phrases = Vec::new();
+            for segment in &command.segments {
+                crate::guardrails::phrases_in_words(&segment.tokens, &mut phrases);
+            }
+            command.spoken = Some(phrases);
         }
         command.carried = unique(command.carried);
+        command.starts_scripts = command.finds_scripts();
         command
+    }
+
+    /// Whether what is run starts a shell, or a file that it writes first.
+    fn finds_scripts(&self) -> bool {
+        let running = || self.segments.iter().filter(|s| s.role == Role::Runs);
+        let file = |path: &str| path.rsplit(['/', '\\']).next().map(str::to_lowercase);
+        let written: HashSet<String> = running()
+            .flat_map(|segment| &segment.redirects)
+            .filter_map(|path| file(path))
+            .collect();
+        running().any(|segment| {
+            segment.programs.iter().any(|program| {
+                // `$CMD`, set in this command
+                let held = variables(&program.name).any(|name| self.assigned.contains(&name));
+                if program.name.starts_with('$') && held {
+                    return true;
+                }
+                let sources = matches!(program.name.as_str(), "source" | ".");
+                let path = segment.tokens.get(program.at + usize::from(sources));
+                runs_text(&program.name)
+                    || path
+                        .and_then(|path| file(path))
+                        .is_some_and(|name| written.contains(&name))
+            })
+        })
+    }
+
+    /// Add what `split` found.  Returns the strings inside it, with what
+    /// becomes of them.
+    fn read(&mut self, split: Split, quoted: bool, role: Role) -> Vec<(String, Role)> {
+        // `bash -c '...'`, `eval "..."`.  Which strings get executed is not
+        // knowable, so all of them are read, except the ones a program is
+        // known to treat as text.
+        let mut nested: Vec<(String, Role)> = Vec::new();
+        // What the output of a substitution or the body of a document is for.
+        let mut text_marks: HashSet<char> = HashSet::new();
+        // `$(echo LS1mb3JjZQ== | base64 -d)`: substitutions that decode text.
+        let decoded: HashSet<char> = split
+            .segments
+            .iter()
+            .filter(|piece| {
+                let program = piece.text.split_whitespace().next().map(program_name);
+                program.is_some_and(|name| matches!(name.as_str(), "base64" | "xxd" | "rev"))
+            })
+            .filter_map(|piece| piece.mark)
+            .collect();
+        // `{ echo ...; } > run.sh`, `for ...; done | sh`, `exec > run.sh`
+        let regrouped = split.segments.iter().any(|piece| {
+            let first = piece.text.split_whitespace().next().unwrap_or("");
+            matches!(first, "}" | "done" | "fi" | "esac" | "exec")
+                && (piece.piped || !redirect_targets(&shell_tokenize(&piece.text)).is_empty())
+        });
+        // Substitutions come before the text around them, so go backwards.
+        for piece in split.segments.into_iter().rev() {
+            let mut tokens = shell_tokenize(&piece.text);
+            let redirects = redirect_targets(&tokens);
+            let output_is_text = piece.mark.is_none_or(|mark| text_marks.contains(&mark));
+            let printed = output_is_text && !regrouped && !piece.piped && redirects.is_empty();
+            let programs = programs(&tokens);
+            // The programs before the token, the last of which it belongs to.
+            let mut before = 0;
+            let mut manner: Option<Manner> = None;
+            for (i, token) in tokens.iter().enumerate() {
+                while programs.get(before).is_some_and(|program| program.at < i) {
+                    before += 1;
+                    // Enough for any real command, and the work stays bounded.
+                    manner = (before <= MAX_GLOBAL_ARGS).then(|| {
+                        let program = &programs[before - 1];
+                        Manner::new(&program.name, &tokens[program.at + 1..], printed)
+                    });
+                }
+                let owner = before.checked_sub(1).map(|i| &programs[i]);
+                let is_text = split.readable
+                    && owner.zip(manner.as_ref()).is_some_and(|(program, manner)| {
+                        let args = &tokens[program.at + 1..];
+                        manner.is_prose(&program.name, args, i - program.at - 1)
+                    });
+                if is_text {
+                    text_marks.extend(token.chars().filter(|c| MARKS.contains(c)));
+                }
+                if token.contains(char::is_whitespace) {
+                    let mut text = plain_text(token);
+                    // `CMD='git push'`: the value is what may be run, later.
+                    let value = text
+                        .split_once('=')
+                        .filter(|(name, _)| {
+                            !name.is_empty()
+                                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        })
+                        .map(|(_, value)| value.to_string());
+                    let found = match owner {
+                        _ if is_text || role == Role::Never => Role::Never,
+                        _ if role == Role::Perhaps => Role::Perhaps,
+                        // Standing on its own it is as good as the text around
+                        // it: the string in `os.system('...')`.
+                        None if value.is_some() => Role::Perhaps,
+                        None => role,
+                        Some(owner) if owner.name == "alias" => Role::Runs,
+                        Some(owner) => {
+                            let runs = programs[..before]
+                                .iter()
+                                .take(MAX_GLOBAL_ARGS)
+                                .any(|program| runs_string(&program.name, &text))
+                                || (owner.name == "git"
+                                    && matches!(
+                                        tokens[i - 1].as_str(),
+                                        "--exec" | "-x" | "foreach"
+                                    ));
+                            if runs {
+                                Role::Runs
+                            } else {
+                                Role::Perhaps
+                            }
+                        }
+                    };
+                    if let Some(value) = value.filter(|_| found != Role::Never) {
+                        text = value;
+                    }
+                    nested.push((text, found));
+                }
+            }
+            let prints = programs
+                .first()
+                .is_some_and(|program| matches!(program.name.as_str(), "echo" | "printf"));
+            for token in &mut tokens {
+                // An argument or value that is decoded could be any flag.
+                let start = token.split_once(SUBSTITUTED).and_then(|(before, after)| {
+                    let hides = !prints
+                        && after.chars().next().is_some_and(|c| decoded.contains(&c))
+                        && (before.is_empty() || before.ends_with('='));
+                    hides.then_some(before.len())
+                });
+                if let Some(start) = start {
+                    token.insert(start, '-');
+                }
+                *token = plain_text(token);
+            }
+            tokens.retain(|token| !token.is_empty());
+
+            if piece.is_list {
+                self.carried.extend(tokens.iter().flat_map(|t| flags_in(t)));
+            }
+            collect_carried(&tokens, &mut self.carried);
+            collect_ambient(&tokens, &mut self.ambient);
+            collect_assigned(&tokens, &mut self.assigned);
+            self.evaluates |= tokens.iter().any(|t| runs_text(t));
+            let mut segment = Segment::new(tokens, split.readable, quoted);
+            (segment.redirects, segment.role) = (redirects, role);
+            self.segments.push(segment);
+        }
+        for document in split.documents {
+            let is_text = document.mark.is_some_and(|mark| text_marks.contains(&mark));
+            let found = match role {
+                Role::Runs if !is_text => Role::Perhaps,
+                Role::Runs => Role::Never,
+                other => other,
+            };
+            nested.push((document.body, found));
+            nested.extend(document.runs.into_iter().map(|text| (text, role)));
+        }
+        nested
+    }
+
+    fn is_run(&self, segment: &Segment) -> bool {
+        match segment.role {
+            Role::Runs => true,
+            Role::Perhaps => self.starts_scripts,
+            Role::Never => false,
+        }
+    }
+
+    /// Segments that are run, as far as can be told.
+    fn running(&self) -> impl Iterator<Item = &Segment> {
+        self.segments.iter().filter(|segment| self.is_run(segment))
+    }
+
+    /// The uses of a program by name, wherever a program name can stand.
+    pub(crate) fn runs<'a>(&'a self, names: &'a [&str]) -> impl Iterator<Item = Use<'a>> {
+        self.running().flat_map(move |segment| {
+            segment
+                .programs
+                .iter()
+                .filter(|program| names.contains(&program.name.as_str()))
+                .map(|program| Use {
+                    tool: &program.name,
+                    args: &segment.tokens[program.at + 1..],
+                    own: 0,
+                    after_xargs: segment.tokens[..program.at].iter().any(|t| t == "xargs"),
+                    readable: segment.readable,
+                    quoted: segment.quoted,
+                    via: program.via,
+                    runs: true,
+                })
+        })
+    }
+
+    /// Whether a known tool is used anywhere in the command.
+    pub(crate) fn uses_tool(&self, tool: &str) -> bool {
+        self.uses(tool, None).next().is_some()
+    }
+
+    /// Files that output is redirected to: `> log`, `2>log`.
+    pub(crate) fn redirects(&self) -> impl Iterator<Item = &str> {
+        self.running()
+            .flat_map(|segment| segment.redirects.iter().map(String::as_str))
     }
 
     /// The uses of `tool`, or of its subcommand `sub`.  Within one segment the
@@ -662,9 +1082,31 @@ impl ShellCommand {
                         after_xargs: segment.tokens[..*i].iter().any(|t| t == "xargs"),
                         readable: segment.readable,
                         quoted: segment.quoted,
+                        via: Via::Directly,
+                        runs: self.is_run(segment),
                     })
                 })
         })
+    }
+
+    /// `git push $PUSH_OPTS`, where the variable is set some other time.
+    fn flags_from_outside(&self, used: &Use) -> bool {
+        used.args.iter().enumerate().any(|(n, token)| {
+            (n == 0 || !takes_prose(used.tool, &used.args[n - 1]))
+                && variables(token).any(|name| !self.assigned.contains(&name) && holds_flags(&name))
+        })
+    }
+
+    /// [`Self::may_use`] for programs such as `rm`, whose single-letter flags
+    /// turn up all over a script.  Only the arguments themselves count, and
+    /// variables that could be one: `$F`, not `$DIR/file`.
+    pub(crate) fn is_given(&self, used: &Use, test: &dyn Fn(&Flag) -> bool) -> bool {
+        let variable = used.args.iter().any(|token| {
+            token.starts_with(['$', SUBSTITUTED]) && !token.contains(['/', '\\', '.', ' '])
+        });
+        used.flags().iter().any(test)
+            || (self.flags_from_outside(used) && test(&Flag::hidden()))
+            || ((variable || used.after_xargs) && self.carried.iter().any(test))
     }
 
     /// Whether this use may carry a flag that satisfies `test`.
@@ -681,6 +1123,7 @@ impl ShellCommand {
             || (used.quoted && self.evaluates)
             || used.args.iter().any(|token| passes_on_arguments(token));
         used.flags().iter().any(test)
+            || (self.flags_from_outside(used) && test(&Flag::hidden()))
             || used.implied(terms).iter().any(test)
             || self
                 .ambient
@@ -699,15 +1142,22 @@ impl Segment {
             .filter_map(|(i, token)| {
                 let name = token.trim_start_matches(['{', '(', '&', '!']);
                 let name = name.rsplit(['/', '\\']).next()?.to_lowercase();
+                let name = name.strip_suffix(".exe").unwrap_or(&name);
                 let tool = KNOWN_TOOLS.iter().find(|tool| **tool == name)?;
-                Some((i, *tool))
+                // `uv pip install` is uv.
+                let part_of_uv = *tool == "pip" && i > 0 && tokens[i - 1] == "uv";
+                (!part_of_uv).then_some((i, *tool))
             })
             .collect();
+        let programs = programs(&tokens);
         Segment {
             tokens,
             tools,
+            programs,
+            redirects: Vec::new(),
             readable,
             quoted,
+            role: Role::Runs,
         }
     }
 }
@@ -740,7 +1190,7 @@ impl Use<'_> {
             // A `+` refspec and `--mirror` both overwrite the remote.
             ("git", "push") if word(&|w| w.starts_with('+')) || has("mirror") => &["force"],
             ("git", "push") if word(&|w| w.starts_with(':') && w.len() > 1) => &["delete"],
-            ("git", "add") => {
+            ("git", "add" | "checkout" | "restore") => {
                 let everything = word(&|w| {
                     matches!(
                         w.trim_end_matches('/'),
@@ -818,6 +1268,363 @@ fn passes_on_arguments(token: &str) -> bool {
         })
 }
 
+/// Names of the variables in a token, lower case: `$A`, `${B:-x}`, `$env:C`.
+fn variables(token: &str) -> impl Iterator<Item = String> + '_ {
+    token.match_indices('$').filter_map(|(at, _)| {
+        let rest = token[at + 1..].trim_start_matches('{');
+        let rest = rest.strip_prefix("env:").unwrap_or(rest);
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        (!name.is_empty()).then(|| name.to_lowercase())
+    })
+}
+
+/// Whether a variable is named after flags: `PUSH_OPTS`, `extraArgs`.
+fn holds_flags(name: &str) -> bool {
+    ["opts", "options", "flags", "args", "params"]
+        .iter()
+        .any(|end| name.ends_with(end))
+        || name
+            .split('_')
+            .any(|part| matches!(part, "opt" | "option" | "flag" | "arg" | "param" | "force"))
+}
+
+/// Variables that a segment sets.
+fn collect_assigned(tokens: &[String], out: &mut HashSet<String>) {
+    for (i, token) in tokens.iter().enumerate() {
+        let next = tokens.get(i + 1);
+        if matches!(token.as_str(), "for" | "foreach" | "read" | "select") {
+            out.extend(next.map(|t| t.trim_start_matches(['$', '(']).to_lowercase()));
+        }
+        let powershell = token.starts_with('$') && next.is_some_and(|t| t.starts_with(['=', '+']));
+        if let Some((name, _)) = token.split_once('=').or(powershell.then_some((token, ""))) {
+            let name = name.trim_start_matches('$').trim_end_matches('+');
+            let name = name.strip_prefix("env:").unwrap_or(name);
+            out.insert(name.to_lowercase());
+        }
+    }
+}
+
+/// A dash on its own, or one written as an escape: the start of a flag that is
+/// put together from pieces.
+fn starts_hidden_flag(token: &str) -> bool {
+    let lower = token.to_lowercase();
+    // Not `echo ---`, which draws a line.
+    matches!(token, "-" | "--")
+        || ["x2d", "\\055", "u002d", "char]45"]
+            .iter()
+            .any(|dash| lower.contains(dash))
+}
+
+/// The last part of a path, lower case and without `.exe` or a version.
+fn program_name(token: &str) -> String {
+    let name = token.rsplit(['/', '\\']).next().unwrap_or(token);
+    let name = name.to_lowercase();
+    let name = match name.split_once('@') {
+        // `npx prisma@5`
+        Some((name, _)) if !name.is_empty() => name,
+        _ => name.as_str(),
+    };
+    [".exe", ".cmd", ".bat"]
+        .iter()
+        .find_map(|end| name.strip_suffix(end))
+        .unwrap_or(name)
+        .to_string()
+}
+
+/// A token without the characters that only mean something in this module.
+fn plain_text(token: &str) -> String {
+    token
+        .chars()
+        .filter(|c| !MARKS.contains(c))
+        .map(|c| if c == QUOTED_GREATER { '>' } else { c })
+        .collect()
+}
+
+/// Where the output of a segment goes: `> log`, `2>log`, `>>log`.
+fn redirect_targets(tokens: &[String]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        let Some((_, target)) = token.rsplit_once('>') else {
+            continue;
+        };
+        let target = match target.trim_start_matches('|') {
+            "" => tokens.get(i + 1).map_or("", String::as_str),
+            target => target,
+        };
+        // `2>&1`
+        let nowhere = matches!(
+            target.to_lowercase().as_str(),
+            "" | "/dev/null" | "$null" | "nul"
+        );
+        if !nowhere && !matches!(target, "&1" | "&2" | "&-") {
+            found.push(plain_text(target));
+        }
+    }
+    found
+}
+
+/// Words that stand where a program name goes, with their positions.  Behind a
+/// wrapper with flags (`sudo -u root rm`) it is unknown which word is a value,
+/// so there can be more than one.
+fn programs(tokens: &[String]) -> Vec<Named> {
+    let mut found: Vec<Named> = Vec::new();
+    let mut expected = true;
+    let mut wrapped = false;
+    let mut maybe_value = false;
+    let mut via = Via::Directly;
+    // Tokens before this one belong to the wrapper: `exec` in `pnpm exec`.
+    let mut resume = 0;
+    // Words after `ssh host` and `docker exec` that may be the program there.
+    let mut remote = 0;
+    for (i, token) in tokens.iter().enumerate() {
+        if i < resume {
+            continue;
+        }
+        let word = token.trim_start_matches(['{', '(', '&', '!']);
+        let name = program_name(word);
+        if word.is_empty() && !token.is_empty() || token.ends_with('{') {
+            (expected, wrapped, via) = (true, false, Via::Directly);
+            continue;
+        }
+        let dashes = token == "--"
+            && found
+                .first()
+                .is_some_and(|first| !OPERANDS_AFTER_DASHES.contains(&first.name.as_str()));
+        if dashes || matches!(token.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
+            (expected, wrapped) = (true, false);
+            continue;
+        }
+        if !expected {
+            let container = found.last().is_some_and(|last| {
+                matches!(
+                    last.name.as_str(),
+                    "docker" | "podman" | "kubectl" | "docker-compose"
+                )
+            });
+            if container && matches!(token.as_str(), "exec" | "run") {
+                remote = MAX_REMOTE_WORDS;
+                continue;
+            }
+            if remote == 0 || token.starts_with('-') {
+                continue;
+            }
+            // The first word is the host or container.
+            let settled = remote < MAX_REMOTE_WORDS
+                && (runs_text(&name)
+                    || WRAPPERS.contains(&name.as_str())
+                    || REMOTE_COMMANDS.contains(&name.as_str()));
+            remote = if settled { 0 } else { remote - 1 };
+        } else {
+            let assignment = word.split_once('=').is_some_and(|(name, _)| {
+                !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            });
+            if assignment || KEYWORDS.contains(&word) {
+                continue;
+            }
+            if wrapped {
+                if token.starts_with('-') {
+                    maybe_value = !token.contains('=');
+                    continue;
+                }
+                // `timeout 5m`
+                if token.starts_with(|c: char| c.is_ascii_digit()) {
+                    continue;
+                }
+            }
+        }
+        let rest = &tokens[i + 1..];
+        // `command -v npm` only looks for it.
+        let looks = name == "command"
+            && rest
+                .first()
+                .is_some_and(|t| t.starts_with("-v") || t.starts_with("-V"));
+        let was_value = wrapped && maybe_value;
+        let next = if looks {
+            None
+        } else if WRAPPERS.contains(&name.as_str()) {
+            Some((i + 1, via))
+        } else {
+            hands_over(&name, rest).map(|(skip, how)| {
+                let how = if via == Via::Runner { via } else { how };
+                (i + 1 + skip, how)
+            })
+        };
+        if name == "ssh" {
+            remote = MAX_REMOTE_WORDS;
+        }
+        found.push(Named { at: i, name, via });
+        if let Some((at, how)) = next {
+            (expected, wrapped, maybe_value) = (true, true, false);
+            (resume, via) = (at, how);
+        } else if was_value && expected {
+            maybe_value = false;
+        } else {
+            expected = false;
+        }
+    }
+    found
+}
+
+/// How many arguments of `program` come before another program that it runs.
+fn hands_over(program: &str, args: &[String]) -> Option<(usize, Via)> {
+    if RUNNERS.contains(&program) {
+        return Some((0, Via::Runner));
+    }
+    if matches!(program, "python" | "python3" | "py") {
+        let flags = args.iter().take_while(|arg| arg.starts_with('-'));
+        let module = flags.take(MAX_GLOBAL_ARGS).position(|arg| arg == "-m")?;
+        return Some((module + 1, Via::Module));
+    }
+    let (_, subs) = RUNNER_SUBCOMMANDS
+        .iter()
+        .find(|(name, _)| *name == program)?;
+    let mut words = subcommands(args);
+    if let Some((at, _)) = words.find(|(_, word)| subs.contains(&word.as_str())) {
+        return Some((at + 1, Via::Runner));
+    }
+    // `pnpm prisma migrate`, `yarn prisma migrate`
+    let direct = matches!(program, "pnpm" | "yarn" | "bun")
+        && args.first().is_some_and(|arg| {
+            crate::rule_target::PROGRAMS_WITH_COMMANDS.contains(&program_name(arg).as_str())
+        });
+    direct.then_some((0, Via::Runner))
+}
+
+/// Whether the argument after `option` is a message or a title.
+fn takes_prose(program: &str, option: &str) -> bool {
+    let cluster = |letter: char| {
+        option.len() <= 4
+            && option.starts_with('-')
+            && !option.starts_with("--")
+            && option.ends_with(letter)
+    };
+    match program {
+        "git" => {
+            matches!(option, "--message" | "--grep" | "-S" | "-G" | "--author") || cluster('m')
+        }
+        "gh" => matches!(
+            option,
+            "--search"
+                | "-S"
+                | "--field"
+                | "--raw-field"
+                | "-f"
+                | "--title"
+                | "-t"
+                | "--body"
+                | "-b"
+                | "--notes"
+                | "-n"
+                | "--subject"
+                | "--description"
+                | "--comment"
+        ),
+        _ => false,
+    }
+}
+
+/// What a program does with its arguments, apart from their position.
+struct Manner {
+    /// What it prints goes nowhere but the screen, or into prose.
+    printed: bool,
+    /// Its arguments are patterns and file names.
+    searches: bool,
+    /// Takes its message from standard input: `git commit -F -`.
+    reads_message: bool,
+}
+
+impl Manner {
+    fn new(program: &str, args: &[String], printed: bool) -> Self {
+        Manner {
+            printed,
+            searches: match program {
+                "git" => subcommands(args).next().is_some_and(|(_, w)| w == "grep"),
+                "grep" | "egrep" | "fgrep" | "rg" | "ag" | "ack" | "findstr" | "select-string"
+                | "sls" => !args.iter().any(|a| a.starts_with("--pre")),
+                _ => false,
+            },
+            reads_message: matches!(program, "git" | "gh")
+                && args.windows(2).any(|pair| {
+                    matches!(
+                        pair[0].as_str(),
+                        "-F" | "--file" | "--body-file" | "--notes-file"
+                    ) && pair[1] == "-"
+                }),
+        }
+    }
+
+    /// Whether `args[at]` is text for `program`, which it stores, prints or
+    /// searches for but does not run.
+    fn is_prose(&self, program: &str, args: &[String], at: usize) -> bool {
+        let arg = args[at].as_str();
+        let is_document = arg.chars().all(|c| MARKS.contains(&c));
+        let previous = at.checked_sub(1).map_or("", |i| args[i].as_str());
+        match program {
+            "git" | "gh" if is_document => self.reads_message,
+            _ if self.searches => !is_document,
+            "git" | "gh" => {
+                takes_prose(program, previous)
+                    || [
+                        "--message=",
+                        "--title=",
+                        "--body=",
+                        "--notes=",
+                        "--subject=",
+                        "--grep=",
+                        "--search=",
+                    ]
+                    .iter()
+                    .any(|option| arg.starts_with(option))
+                    || (program == "git" && arg.starts_with("-m"))
+            }
+            "echo" | "printf" | "write-output" | "write-host" => self.printed,
+            "cat" => is_document && self.printed,
+            "sed" | "gsed" => self.printed && only_substitutes(arg),
+            // Perl can run code in the replacement: `@{[ system('ls') ]}`.
+            "perl" => self.printed && only_substitutes(arg) && !arg.contains(['`', '@', '$']),
+            "awk" | "gawk" | "mawk" => {
+                self.printed
+                    && !is_document
+                    && !["system", "|", "getline"].iter().any(|w| arg.contains(w))
+            }
+            "jq" => self.printed && !is_document,
+            _ => false,
+        }
+    }
+}
+
+/// `s/a/b/g`: a script that replaces text and nothing else.  GNU sed can also
+/// run text, as in `s/a/b/e` and `1e ls`.
+fn only_substitutes(script: &str) -> bool {
+    let mut chars = script.chars();
+    if chars.next() != Some('s') {
+        return false;
+    }
+    let Some(delimiter) = chars.next().filter(char::is_ascii_punctuation) else {
+        return false;
+    };
+    let parts: Vec<&str> = chars.as_str().split(delimiter).collect();
+    delimiter != '\\'
+        && parts.len() == 3
+        && !script.contains('\n')
+        && parts[2]
+            .chars()
+            .all(|c| c.is_ascii_digit() || "gpiImM".contains(c))
+}
+
+/// Whether `program` runs `text`, one of its arguments.
+fn runs_string(program: &str, text: &str) -> bool {
+    runs_text(program)
+        || STRING_RUNNERS.contains(&program)
+        || (INTERPRETERS.contains(&program)
+            && ["system", "exec", "spawn", "popen", "subprocess"]
+                .iter()
+                .any(|word| text.to_lowercase().contains(word)))
+}
+
 /// A program or builtin that runs the text it is given.
 fn runs_text(token: &str) -> bool {
     let name = token.rsplit('/').next().unwrap_or(token).to_lowercase();
@@ -836,13 +1643,22 @@ fn runs_text(token: &str) -> bool {
 
 /// Flags in a segment that sets a variable, loops over a list or prints text.
 fn collect_carried(tokens: &[String], out: &mut Vec<Flag>) {
-    let all =
-        |tokens: &[String]| -> Vec<Flag> { tokens.iter().flat_map(|t| flags_in(t)).collect() };
-    if tokens.first().is_some_and(|t| t.starts_with('-'))
-        || tokens
-            .iter()
-            .take(2)
-            .any(|t| matches!(t.to_lowercase().as_str(), "for" | "foreach" | "select"))
+    let all = |tokens: &[String]| -> Vec<Flag> {
+        let hidden = tokens.iter().any(|t| starts_hidden_flag(t));
+        let mut flags: Vec<Flag> = tokens.iter().flat_map(|t| flags_in(t)).collect();
+        flags.extend(hidden.then(Flag::hidden));
+        flags
+    };
+    if tokens.first().is_some_and(|t| t.starts_with('-')) {
+        // `('--' + 'force')`, but not the bullets of a commit message.
+        let joined = tokens.get(1).is_some_and(|t| t.starts_with('+'));
+        out.extend(all(tokens).into_iter().filter(|f| joined || !f.unknown));
+        return;
+    }
+    if tokens
+        .iter()
+        .take(2)
+        .any(|t| matches!(t.to_lowercase().as_str(), "for" | "foreach" | "select"))
     {
         out.extend(all(tokens));
         return;
@@ -879,6 +1695,7 @@ fn collect_carried(tokens: &[String], out: &mut Vec<Flag>) {
                         |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '{');
                     if !name.is_empty() && name.chars().all(is_name) {
                         out.extend(flags_in(value));
+                        out.extend(starts_hidden_flag(value).then(Flag::hidden));
                         // `ref=+main; git push origin $ref`
                         if value.starts_with('+') {
                             out.push(Flag::long("force"));
@@ -925,13 +1742,39 @@ fn collect_ambient(tokens: &[String], out: &mut Vec<(&'static str, Flag)>) {
     }
 }
 
+/// Text between two separators.
+struct Piece {
+    text: String,
+    /// The contents of an array: `args=(...)`, `@(...)`.
+    is_list: bool,
+    /// Its output goes into another program.
+    piped: bool,
+    /// For text inside a substitution, the mark on the token it feeds.
+    mark: Option<char>,
+}
+
+/// The body of a heredoc or PowerShell here-string.
+struct Document {
+    body: String,
+    /// The mark on the token that stands for it.
+    mark: Option<char>,
+    /// Substitutions in it.  They run whatever becomes of the text.
+    runs: Vec<String>,
+}
+
+fn quoted_char(ch: char) -> char {
+    if ch == '>' {
+        QUOTED_GREATER
+    } else {
+        ch
+    }
+}
+
 struct Split {
     /// Text between separators, with substitutions pulled out into their own
-    /// entries and replaced by [`SUBSTITUTED`].  The flag marks the contents
-    /// of an array: `args=(...)`, `@(...)`.
-    segments: Vec<(String, bool)>,
-    /// Bodies of heredocs and PowerShell here-strings.
-    documents: Vec<String>,
+    /// entries, before the text around them, and replaced by [`SUBSTITUTED`].
+    segments: Vec<Piece>,
+    documents: Vec<Document>,
     /// False when a quote or substitution was left open.
     readable: bool,
 }
@@ -943,12 +1786,19 @@ fn split(input: &str, powershell: bool) -> Split {
         closer: char,
         is_list: bool,
         outer_quote: Option<char>,
+        mark: Option<char>,
     }
     let chars: Vec<char> = input.chars().collect();
     let at = |i: usize| chars.get(i).copied();
-    let mut segments: Vec<(String, bool)> = Vec::new();
+    // Without marks nothing is taken for prose, which is the safe direction
+    // for text that already contains these characters.
+    let mut marks = (!chars.iter().any(|c| MARKS.contains(c)))
+        .then_some(MARKS)
+        .into_iter()
+        .flatten();
+    let mut segments: Vec<Piece> = Vec::new();
     let mut documents = Vec::new();
-    let mut heredocs: Vec<String> = Vec::new();
+    let mut heredocs: Vec<(Delimiter, Option<char>)> = Vec::new();
     // Quotes for which no later here-string terminator exists.
     let mut unterminated = String::new();
     let mut stack = vec![Level {
@@ -956,6 +1806,7 @@ fn split(input: &str, powershell: bool) -> Split {
         closer: '\0',
         is_list: false,
         outer_quote: None,
+        mark: None,
     }];
     let mut quote: Option<char> = None;
     let mut i = 0;
@@ -966,7 +1817,7 @@ fn split(input: &str, powershell: bool) -> Split {
         i += 1;
 
         if quote == Some('\'') {
-            top.text.push(ch);
+            top.text.push(quoted_char(ch));
             if ch == '\'' {
                 quote = None;
             }
@@ -993,7 +1844,7 @@ fn split(input: &str, powershell: bool) -> Split {
             if ch == '\\' && powershell {
                 top.text.push('\\');
             } else if let Some(next) = at(i) {
-                top.text.push(next);
+                top.text.push(quoted_char(next));
                 i += 1;
             }
             continue;
@@ -1015,12 +1866,16 @@ fn split(input: &str, powershell: bool) -> Split {
         };
         if let Some(closer) = opens {
             let is_list = ch == '(' && top.text.ends_with(['=', '@']);
+            let mark = marks.next();
             top.text.push(SUBSTITUTED);
+            top.text.extend(mark);
             stack.push(Level {
                 text: String::new(),
                 closer,
                 is_list,
                 outer_quote: quote.take(),
+                // Without a mark of its own its output could go anywhere.
+                mark: mark.or(Some(SUBSTITUTED)),
             });
             continue;
         }
@@ -1031,7 +1886,7 @@ fn split(input: &str, powershell: bool) -> Split {
             continue;
         }
         if quote.is_some() {
-            top.text.push(ch);
+            top.text.push(quoted_char(ch));
             continue;
         }
 
@@ -1040,7 +1895,7 @@ fn split(input: &str, powershell: bool) -> Split {
             '$' if at(i) == Some('\'') && !powershell => {
                 let (text, end) = ansi_c_string(&chars, i + 1);
                 top.text.push('\'');
-                top.text.push_str(&text);
+                top.text.extend(text.chars().map(quoted_char));
                 top.text.push('\'');
                 i = end;
             }
@@ -1052,8 +1907,19 @@ fn split(input: &str, powershell: bool) -> Split {
             '@' if at(i).is_some_and(|q| matches!(q, '\'' | '"') && !unterminated.contains(q)) => {
                 match here_string(&chars, i) {
                     HereString::Body(body, end) => {
-                        documents.push(body);
+                        let mark = marks.next();
+                        let expands = at(i) == Some('"');
+                        documents.push(Document {
+                            runs: if expands {
+                                substitutions(&body, true)
+                            } else {
+                                Vec::new()
+                            },
+                            body,
+                            mark,
+                        });
                         top.text.push_str("document");
+                        top.text.extend(mark);
                         i = end;
                     }
                     HereString::Unterminated => {
@@ -1070,8 +1936,11 @@ fn split(input: &str, powershell: bool) -> Split {
             '<' if at(i) == Some('<') => {
                 let (delimiter, end) = heredoc_delimiter(&chars, i + 1);
                 top.text.push(' ');
-                if !delimiter.is_empty() {
-                    heredocs.push(delimiter);
+                if !delimiter.word.is_empty() {
+                    let mark = marks.next();
+                    top.text.extend(mark);
+                    top.text.push(' ');
+                    heredocs.push((delimiter, mark));
                     i = end;
                 }
             }
@@ -1080,11 +1949,24 @@ fn split(input: &str, powershell: bool) -> Split {
             '&' if top.text.ends_with(['>', '<']) || at(i) == Some('>') => top.text.push(ch),
             '|' if top.text.ends_with('>') => top.text.push(ch),
             '|' | ';' | '&' | ')' | '\n' | '\r' => {
-                segments.push((std::mem::take(&mut top.text), top.is_list));
+                segments.push(Piece {
+                    text: std::mem::take(&mut top.text),
+                    is_list: top.is_list,
+                    piped: ch == '|' && at(i) != Some('|'),
+                    mark: top.mark,
+                });
                 if ch == '\n' {
-                    for delimiter in heredocs.drain(..) {
-                        let (body, end) = heredoc_body(&chars, i, &delimiter);
-                        documents.push(body);
+                    for (delimiter, mark) in heredocs.drain(..) {
+                        let (body, end) = heredoc_body(&chars, i, &delimiter.word);
+                        documents.push(Document {
+                            runs: if delimiter.quoted {
+                                Vec::new()
+                            } else {
+                                substitutions(&body, false)
+                            },
+                            body,
+                            mark,
+                        });
                         i = end;
                     }
                 }
@@ -1094,17 +1976,27 @@ fn split(input: &str, powershell: bool) -> Split {
     }
 
     let readable = stack.len() == 1 && quote.is_none();
-    segments.extend(stack.into_iter().map(|level| (level.text, level.is_list)));
-    segments.retain(|(text, _)| !text.trim().is_empty());
+    segments.extend(stack.into_iter().map(|level| Piece {
+        text: level.text,
+        is_list: level.is_list,
+        piped: false,
+        mark: level.mark,
+    }));
+    segments.retain(|piece| !piece.text.trim().is_empty());
     return Split {
         segments,
         documents,
         readable,
     };
 
-    fn close(stack: &mut Vec<Level>, segments: &mut Vec<(String, bool)>, quote: &mut Option<char>) {
+    fn close(stack: &mut Vec<Level>, segments: &mut Vec<Piece>, quote: &mut Option<char>) {
         if let Some(level) = stack.pop() {
-            segments.push((level.text, level.is_list));
+            segments.push(Piece {
+                text: level.text,
+                is_list: level.is_list,
+                piped: false,
+                mark: level.mark,
+            });
             *quote = level.outer_quote;
         }
     }
@@ -1166,10 +2058,53 @@ fn here_string(chars: &[char], start: usize) -> HereString {
     }
 }
 
+/// The commands in `$(...)` and backticks in a document whose delimiter is not
+/// quoted.  In PowerShell the backtick escapes instead.
+fn substitutions(body: &str, powershell: bool) -> Vec<String> {
+    let chars: Vec<char> = body.chars().collect();
+    let escape = if powershell { '`' } else { '\\' };
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        i += 1;
+        if ch == escape {
+            i += 1;
+        } else if ch == '`' {
+            let Some(length) = chars[i..].iter().position(|c| *c == '`') else {
+                break;
+            };
+            found.push(chars[i..i + length].iter().collect());
+            i += length + 1;
+        } else if ch == '$' && chars.get(i) == Some(&'(') {
+            let start = i + 1;
+            let mut depth = 0;
+            while let Some(c) = chars.get(i) {
+                depth += i32::from(*c == '(') - i32::from(*c == ')');
+                i += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            let end = i - usize::from(depth == 0);
+            found.push(chars[start.min(end)..end].iter().collect());
+        }
+    }
+    found
+}
+
+struct Delimiter {
+    word: String,
+    /// Nothing in the document is expanded.
+    quoted: bool,
+}
+
 /// The delimiter word after `<<`, and the position after it.
-fn heredoc_delimiter(chars: &[char], start: usize) -> (String, usize) {
+fn heredoc_delimiter(chars: &[char], start: usize) -> (Delimiter, usize) {
     let mut i = start;
-    while matches!(chars.get(i), Some('-' | ' ' | '\t' | '\'' | '"' | '\\')) {
+    let mut quoted = false;
+    while let Some(ch @ ('-' | ' ' | '\t' | '\'' | '"' | '\\')) = chars.get(i) {
+        quoted |= matches!(ch, '\'' | '"' | '\\');
         i += 1;
     }
     let word: String = chars[i.min(chars.len())..]
@@ -1180,7 +2115,7 @@ fn heredoc_delimiter(chars: &[char], start: usize) -> (String, usize) {
     if !word.is_empty() && matches!(chars.get(i), Some('\'' | '"')) {
         i += 1;
     }
-    (word, i)
+    (Delimiter { word, quoted }, i)
 }
 
 /// Lines from `start` up to the delimiter, and the position of the line after.
@@ -1207,12 +2142,18 @@ struct Clause {
     sub: String,
     /// Nested subcommands; the command must use one when there are any.
     nested: Vec<String>,
+    /// `dev` in `npm run dev`; the command must run it when there is one.
+    script: String,
+    /// `main` in `git push origin main`, when no flag follows.
+    branch: String,
     /// Flags; the command must use one when there are any.
     flags: Vec<Flag>,
     /// Flags after "without": the command must be missing one of them.
     unless: Vec<Flag>,
     /// False for a command the rule recommends instead.
     forbidden: bool,
+    /// The rule asks for this command: "never push without running npm test".
+    required: bool,
     /// Follows the previous clause in a list: "git commit or git push".
     joined: bool,
     /// Takes the flags named before it: "--force with git push".
@@ -1317,6 +2258,10 @@ impl<'a> RuleText<'a> {
                 "instead" if next == "of" => i + 2,
                 "rather" if next == "than" => i + 2,
                 "prefer" => i + 1,
+                // "never git push --force, only --force-with-lease"
+                "only" if after_dash || self.gap(i).contains([',', ';', '(', '—', '–']) => {
+                    i + 1
+                }
                 "always" if matches!(next, "use" | "run" | "pass") => i + 2,
                 "use" | "run" | "pass" if next != "of" => {
                     // "use X or Y instead": everything up to "instead".
@@ -1355,6 +2300,33 @@ impl<'a> RuleText<'a> {
             }
         }
         advised
+    }
+
+    /// Which words say what must happen first: "without running npm test",
+    /// "never forget to run cargo fmt".
+    fn required(&self) -> Vec<bool> {
+        let count = self.words.len();
+        let mut required = vec![false; count];
+        for i in 0..count {
+            let starts = match self.word(i) {
+                // "without --dry-run" is about the command in front of it.
+                "without" => self.flag(i + 1).is_none(),
+                "before" | "until" | "forget" => true,
+                _ => false,
+            };
+            if !starts {
+                continue;
+            }
+            for (j, required) in required.iter_mut().enumerate().skip(i + 1) {
+                if self.gap(j).contains([',', ';', '.', ':', '('])
+                    || matches!(self.word(j), "or" | "nor" | "never" | "not")
+                {
+                    break;
+                }
+                *required = true;
+            }
+        }
+        required
     }
 
     /// Flags listed from word `i` on, and the position after them.
@@ -1403,6 +2375,7 @@ impl<'a> RuleText<'a> {
                 "origin" | "main" | "master" | "upstream" | "head"
             )
         {
+            clause.branch = self.word(i).to_string();
             i += 1;
         }
         let link = if self.plain(i) { self.word(i) } else { "" };
@@ -1412,11 +2385,16 @@ impl<'a> RuleText<'a> {
                 i += 1;
             }
         }
-        let is_add = clause.tool == "git" && clause.sub == "add";
-        if !(self.plain(i) || (is_add && self.dot(i))) {
+        let takes_dot =
+            clause.tool == "git" && matches!(&*clause.sub, "add" | "checkout" | "restore");
+        // `git checkout -- .`
+        if takes_dot && self.plain(i) && self.word(i) == "--" && self.dot(i + 1) {
+            i += 1;
+        }
+        if !(self.plain(i) || (takes_dot && self.dot(i))) {
             return (start, false);
         }
-        let (flags, end) = self.flag_list(i, link, is_add);
+        let (flags, end) = self.flag_list(i, link, takes_dot);
         // "npm install with --ignore-scripts missing" wants the flag.
         let mut after = end;
         while self.plain(after) && matches!(self.word(after), "is" | "are" | "being") {
@@ -1435,6 +2413,20 @@ impl<'a> RuleText<'a> {
         }
         clause.flags = flags;
         (end, matches!(link, "with" | "using"))
+    }
+
+    /// The script at word `i`, after `npm run`, and the position after it.
+    fn script(&self, i: usize) -> Option<(String, usize)> {
+        if !self.plain(i) || self.flag(i).is_some() || is_no_script(self.word(i)) {
+            return None;
+        }
+        let mut name = self.word(i).to_string();
+        let mut at = i + 1;
+        while self.gap(at) == ":" && at < self.words.len() {
+            name = format!("{name}:{}", self.word(at));
+            at += 1;
+        }
+        Some((name, at))
     }
 
     /// The tool and subcommand named at word `i`.
@@ -1458,10 +2450,49 @@ impl<'a> RuleText<'a> {
     }
 }
 
+/// Whether `<tool> <sub>` takes the name of a script in `package.json`.
+pub(crate) fn runs_scripts(tool: &str, sub: &str) -> bool {
+    matches!(tool, "npm" | "pnpm" | "yarn" | "bun") && matches!(sub, "run" | "run-script")
+}
+
+/// Words after `npm run` that are not the name of a script.
+pub(crate) fn is_no_script(word: &str) -> bool {
+    LINKS.contains(&word)
+        || PHRASE_STOPWORDS.contains(&word)
+        || matches!(
+            word,
+            "or" | "and"
+                | "nor"
+                | "without"
+                | "unless"
+                | "before"
+                | "after"
+                | "until"
+                | "if"
+                | "directly"
+                | "manually"
+                | "command"
+                | "commands"
+                | "script"
+                | "scripts"
+                | "instead"
+                | "yourself"
+                | "again"
+                | "ever"
+                | "as"
+                | "because"
+                | "outside"
+                | "by"
+                | "from"
+                | "at"
+        )
+}
+
 impl Prohibition {
     fn parse(object: &str) -> Self {
         let text = RuleText::new(object);
         let advised = text.advice();
+        let required = text.required();
         let mut rule = Prohibition::default();
 
         let mut i = 0;
@@ -1485,7 +2516,7 @@ impl Prohibition {
             let Some(mut clause) = text.command(i) else {
                 rule.or_without |= text.word(i) == "without" && text.flag(i + 1).is_some();
                 if let Some(flag) = text.flag(i) {
-                    if advised[i] {
+                    if advised[i] || required[i] {
                         rule.recommended.push(flag);
                     } else {
                         rule.loose.push(flag);
@@ -1494,7 +2525,8 @@ impl Prohibition {
                 i += 1;
                 continue;
             };
-            clause.forbidden = !advised[i];
+            clause.forbidden = !advised[i] && !required[i];
+            clause.required = required[i];
             clause.joined = previous_end <= i
                 && text.in_list(i)
                 && (previous_end..i)
@@ -1516,6 +2548,11 @@ impl Prohibition {
                         if matches!(text.word(i), "or" | "and") && listed(known, text.word(i + 1)) {
                             i += 1;
                         }
+                    }
+                }
+                if runs_scripts(&clause.tool, &clause.sub) {
+                    if let Some((script, after)) = text.script(i) {
+                        (clause.script, i) = (script, after);
                     }
                 }
                 (i, with) = text.attached(&mut clause, i);
@@ -1566,6 +2603,12 @@ impl Prohibition {
         if !clause.nested.is_empty() && !clause.uses_nested(used) {
             return false;
         }
+        let other_script = |word: &String| {
+            !word.eq_ignore_ascii_case(&clause.script) && !word.contains(['$', SUBSTITUTED])
+        };
+        if !clause.script.is_empty() && used.words().next().is_none_or(other_script) {
+            return false;
+        }
         if self.or_without {
             return true;
         }
@@ -1590,9 +2633,26 @@ impl Prohibition {
             });
             return !satisfied || self.uses_any(command, used, &terms, &self.loose);
         }
-        clause.flags.is_empty()
-            || self.uses_any(command, used, &terms, &clause.flags)
+        if clause.flags.is_empty() {
+            return !self.recommends(clause, used, &terms) && !clause.is_for_other_branch(used);
+        }
+        self.uses_any(command, used, &terms, &clause.flags)
             || self.uses_any(command, used, &terms, &self.loose)
+    }
+
+    /// "Never use git pull, use git pull --rebase": whether this is the second.
+    fn recommends(&self, clause: &Clause, used: &Use, terms: &Terms) -> bool {
+        let flags = used.flags();
+        self.clauses.iter().any(|other| {
+            !other.forbidden
+                && !other.required
+                && (&other.tool, &other.sub) == (&clause.tool, &clause.sub)
+                && !other.flags.is_empty()
+                && other
+                    .flags
+                    .iter()
+                    .all(|want| flags.iter().any(|have| terms.same(want, have, true)))
+        })
     }
 
     /// Rules that name flags but no command: "## Git / never use --no-verify".
@@ -1611,6 +2671,31 @@ impl Prohibition {
 impl Clause {
     fn sub(&self) -> Option<&str> {
         (!self.sub.is_empty()).then_some(self.sub.as_str())
+    }
+
+    /// The rule names a branch, and the command another one.
+    fn is_for_other_branch(&self, used: &Use) -> bool {
+        if self.tool != "git" || matches!(&*self.branch, "" | "origin" | "upstream" | "head") {
+            return false;
+        }
+        // `git push <remote> <branch>`
+        let mut names = used
+            .words()
+            .skip(usize::from(self.sub == "push"))
+            .peekable();
+        names.peek().is_some()
+            && names.all(|name| {
+                let target = name
+                    .rsplit(':')
+                    .next()
+                    .unwrap_or(name)
+                    .trim_start_matches('+');
+                let target = target.strip_prefix("refs/heads/").unwrap_or(target);
+                !target.contains(['$', SUBSTITUTED, '*'])
+                    && !target.is_empty()
+                    && !matches!(target.to_lowercase().as_str(), "head" | "@")
+                    && !target.eq_ignore_ascii_case(&self.branch)
+            })
     }
 
     fn uses_nested(&self, used: &Use) -> bool {
@@ -1649,21 +2734,42 @@ pub(crate) fn may_violate(
             || tools.iter().all(|t| command.uses(t, None).next().is_none())
             || tools.iter().any(|t| rule.covers_tool(t, command));
     }
+    // Commands the rule only asks for or recommends are not forbidden by it.
     if rule.clauses.iter().all(|c| !c.forbidden) {
-        return true;
+        return false;
     }
     rule.clauses.iter().filter(|c| c.forbidden).any(|clause| {
-        let mut uses = command.uses(&clause.tool, clause.sub()).peekable();
-        if uses.peek().is_none() {
-            // The simpler phrase reader saw it, so do not overrule that.
-            let phrase = format!("{} {}", clause.tool, clause.sub);
-            return phrases.iter().any(|p| match clause.sub() {
+        let phrase = format!("{} {}", clause.tool, clause.sub);
+        let said = |phrases: &[String]| {
+            phrases.iter().any(|p| match clause.sub() {
                 Some(_) => *p == phrase,
                 None => p.starts_with(&phrase),
+            })
+        };
+        let mut uses = command.uses(&clause.tool, clause.sub()).peekable();
+        if uses.peek().is_none() {
+            // "never pip install, use uv pip install" reads as both.
+            let advised = rule.clauses.iter().any(|c| {
+                !c.forbidden
+                    && !c.required
+                    && c.sub == clause.tool
+                    && command.uses(&c.tool, c.sub()).next().is_some()
             });
+            // The simpler phrase reader saw it, so do not overrule that,
+            // unless it was in prose.
+            return !advised && said(command.spoken.as_deref().unwrap_or(phrases));
         }
-        uses.any(|used| rule.covers(clause, command, &used))
+        // Text that is not run counts when it reads like part of the command.
+        let mentioned = said(phrases);
+        uses.any(|used| (used.runs || mentioned) && rule.covers(clause, command, &used))
     })
+}
+
+/// Whether every command in a prohibition is one it asks for, which leaves it
+/// nothing to forbid.
+pub(crate) fn only_requires(object: &str) -> bool {
+    let clauses = Prohibition::parse(object).clauses;
+    !clauses.is_empty() && clauses.iter().all(|c| c.required)
 }
 
 /// Whether `command` runs what the prohibition names in a form it allows, such
