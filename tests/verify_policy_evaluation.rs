@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn isolated(cmd: &mut Command, root: &Path) {
     for (key, _) in std::env::vars_os() {
@@ -35,10 +36,15 @@ fn isolated(cmd: &mut Command, root: &Path) {
         .env("DO_NOT_TRACK", "1");
 }
 
+// Two tests can read the same clock tick, so the clock alone would let them share
+// a folder.
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
 fn child(case: &str, deny: Option<&str>, bypass: Option<&str>, mode: &str) {
     let root = std::env::temp_dir().join(format!(
-        "arai-policy-verifier-{}-{}",
+        "arai-policy-verifier-{}-{}-{}",
         std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()

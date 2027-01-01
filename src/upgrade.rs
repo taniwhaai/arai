@@ -331,6 +331,7 @@ fn install_verified_binary(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     const ASSET: &str = "arai-windows-x86_64.exe";
     const NEW: &[u8] = b"verified replacement binary";
@@ -362,8 +363,13 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let root = std::env::temp_dir()
-                .join(format!("arai_upgrade_test_{}_{stamp}", std::process::id()));
+            // Parallel tests can read the same clock tick.
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "arai_upgrade_test_{}_{stamp}_{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
             std::fs::create_dir(&root).unwrap();
             std::fs::write(root.join("arai.exe"), b"original binary").unwrap();
             std::fs::write(root.join("arai.bak"), b"unrelated backup").unwrap();
@@ -530,10 +536,7 @@ mod tests {
     #[test]
     fn http_error_response_is_rejected_even_when_larger_than_a_binary_size_heuristic() {
         use std::io::Write;
-        use std::sync::{
-            atomic::{AtomicBool, Ordering},
-            Arc,
-        };
+        use std::sync::{atomic::AtomicBool, Arc};
         use std::time::{Duration, Instant};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
