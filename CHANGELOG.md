@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.2.3] - 2027-01-01
+
+### Fixed
+
+- *(release)* Build Linux and Mac binaries that start, and check upgrades ([#213](https://github.com/taniwhaai/arai/pull/213))
+
+
 ## [1.2.2] - 2026-12-30
 
 ### Fixed
