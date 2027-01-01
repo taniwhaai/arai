@@ -42,8 +42,18 @@ pub fn run(full: bool, lean: bool) -> Result<(), String> {
         .map_err(|e| format!("Could not determine current binary path: {e}"))?;
 
     let release_url = format!("https://github.com/{REPO}/releases/download/{version}");
-    install_verified_binary(&current_exe, &binary_name, |asset, destination| {
-        download_file(&format!("{release_url}/{asset}"), destination)
+    install_verified_binary(
+        &current_exe,
+        &binary_name,
+        |asset, destination| download_file(&format!("{release_url}/{asset}"), destination),
+        check_starts,
+    )
+    .map_err(|error| {
+        if target_variant == "full" {
+            format!("{error}\n  If there is no full build for this system, use the lean one: arai upgrade --lean")
+        } else {
+            error
+        }
     })?;
     println!("  \u{2713} Upgraded to {version} ({target_variant})");
     Ok(())
@@ -194,6 +204,31 @@ fn verify_checksum(binary: &Path, checksums: &Path, asset: &str) -> Result<(), S
     Ok(())
 }
 
+/// Run a downloaded program once before it replaces a working one.
+///
+/// A build that cannot start here (it needs a newer glibc, say) passes its
+/// checksum. Installing it would leave every hook failing open, silently.
+fn check_starts(program: &Path) -> Result<(), String> {
+    let output = std::process::Command::new(program)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| error.to_string())?;
+    if output.status.success() && output.stdout.starts_with(b"arai ") {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Err(match stderr.lines().find(|line| !line.trim().is_empty()) {
+        Some(line) => line.trim().to_string(),
+        None => format!("`--version` gave no version ({})", output.status),
+    })
+}
+
+/// Windows only runs the download if it keeps its `.exe` suffix.
+fn staged_binary_name() -> String {
+    format!("binary{}", std::env::consts::EXE_SUFFIX)
+}
+
 /// A uniquely owned directory beside the executable keeps renames on the same
 /// filesystem and avoids overwriting another upgrade's files or an existing .bak.
 struct UpgradeFiles {
@@ -233,7 +268,7 @@ impl Drop for UpgradeFiles {
     fn drop(&mut self) {
         // Delete only the files owned by this attempt. If rollback failed,
         // preserve the original executable for recovery instead of deleting it.
-        for name in ["binary", "checksums.txt"] {
+        for name in [staged_binary_name().as_str(), "checksums.txt"] {
             std::fs::remove_file(self.directory.join(name)).ok();
         }
         if !self.preserve_backup {
@@ -247,9 +282,10 @@ fn install_verified_binary(
     current: &Path,
     asset: &str,
     mut download: impl FnMut(&str, &Path) -> Result<(), String>,
+    starts: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut files = UpgradeFiles::new(current)?;
-    let binary = files.directory.join("binary");
+    let binary = files.directory.join(staged_binary_name());
     let checksums = files.directory.join("checksums.txt");
     let backup = files.directory.join("previous");
     download(asset, &binary)?;
@@ -262,6 +298,9 @@ fn install_verified_binary(
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
             .map_err(|error| format!("Could not set permissions: {error}"))?;
     }
+    starts(&binary).map_err(|reason| {
+        format!("{asset} does not start on this computer; current binary was not changed: {reason}")
+    })?;
 
     std::fs::rename(current, &backup)
         .map_err(|error| format!("Could not back up current binary: {error}"))?;
@@ -292,6 +331,7 @@ fn install_verified_binary(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     const ASSET: &str = "arai-windows-x86_64.exe";
     const NEW: &[u8] = b"verified replacement binary";
@@ -304,6 +344,18 @@ mod tests {
         format!("{hash}  {asset}\n")
     }
 
+    /// Serve the new binary and its checksum file without a network.
+    fn serve(checksums: &str) -> impl FnMut(&str, &Path) -> Result<(), String> + '_ {
+        move |asset, dest| {
+            let bytes = if asset == ASSET {
+                NEW
+            } else {
+                checksums.as_bytes()
+            };
+            std::fs::write(dest, bytes).map_err(|error| error.to_string())
+        }
+    }
+
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
@@ -311,8 +363,13 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let root = std::env::temp_dir()
-                .join(format!("arai_upgrade_test_{}_{stamp}", std::process::id()));
+            // Parallel tests can read the same clock tick.
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "arai_upgrade_test_{}_{stamp}_{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
             std::fs::create_dir(&root).unwrap();
             std::fs::write(root.join("arai.exe"), b"original binary").unwrap();
             std::fs::write(root.join("arai.bak"), b"unrelated backup").unwrap();
@@ -375,14 +432,10 @@ mod tests {
             format!("{}  {ASSET} extra-field\n", "0".repeat(64)),
         ] {
             let fixture = Fixture::new();
-            let result = install_verified_binary(&fixture.current(), ASSET, |asset, dest| {
-                let bytes = if asset == ASSET {
-                    NEW
-                } else {
-                    checksums.as_bytes()
-                };
-                std::fs::write(dest, bytes).map_err(|error| error.to_string())
-            });
+            let result =
+                install_verified_binary(&fixture.current(), ASSET, serve(&checksums), |_| {
+                    panic!("ran a binary that failed its checksum")
+                });
             assert!(result.is_err(), "accepted {checksums:?}");
             assert_eq!(
                 std::fs::read(fixture.current()).unwrap(),
@@ -396,14 +449,19 @@ mod tests {
     fn partial_download_failures_leave_current_and_cleanup_both_assets() {
         for failed_asset in [ASSET, "checksums.txt"] {
             let fixture = Fixture::new();
-            let result = install_verified_binary(&fixture.current(), ASSET, |asset, dest| {
-                std::fs::write(dest, NEW).unwrap();
-                if asset == failed_asset {
-                    Err("HTTP download failed".into())
-                } else {
-                    Ok(())
-                }
-            });
+            let result = install_verified_binary(
+                &fixture.current(),
+                ASSET,
+                |asset, dest| {
+                    std::fs::write(dest, NEW).unwrap();
+                    if asset == failed_asset {
+                        Err("HTTP download failed".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+                |_| Ok(()),
+            );
             assert!(result.is_err());
             assert_eq!(
                 std::fs::read(fixture.current()).unwrap(),
@@ -417,16 +475,14 @@ mod tests {
     fn verified_download_replaces_current_and_cleans_staging() {
         let fixture = Fixture::new();
         let checksums = manifest(NEW, ASSET);
-        install_verified_binary(&fixture.current(), ASSET, |asset, dest| {
-            std::fs::write(
-                dest,
-                if asset == ASSET {
-                    NEW
-                } else {
-                    checksums.as_bytes()
-                },
-            )
-            .map_err(|error| error.to_string())
+        install_verified_binary(&fixture.current(), ASSET, serve(&checksums), |staged| {
+            assert_eq!(std::fs::read(staged).unwrap(), NEW);
+            assert_eq!(
+                std::fs::read(fixture.current()).unwrap(),
+                b"original binary",
+                "the working binary must stay in place until the new one has started"
+            );
+            Ok(())
         })
         .unwrap();
         assert_eq!(std::fs::read(fixture.current()).unwrap(), NEW);
@@ -446,6 +502,27 @@ mod tests {
     }
 
     #[test]
+    fn a_verified_binary_that_cannot_start_never_replaces_current() {
+        let fixture = Fixture::new();
+        let checksums = manifest(NEW, ASSET);
+        let error =
+            install_verified_binary(&fixture.current(), ASSET, serve(&checksums), check_starts)
+                .unwrap_err();
+        assert!(error.contains("does not start on this computer"), "{error}");
+        assert_eq!(
+            std::fs::read(fixture.current()).unwrap(),
+            b"original binary"
+        );
+        fixture.assert_clean();
+    }
+
+    #[test]
+    fn a_program_that_runs_but_is_not_arai_is_refused() {
+        let cargo = std::env::var_os("CARGO").expect("cargo sets CARGO for tests");
+        assert!(check_starts(Path::new(&cargo)).is_err());
+    }
+
+    #[test]
     fn checksum_parser_accepts_standard_binary_mode_and_uppercase_hashes() {
         let hash = manifest(NEW, ASSET)
             .split_whitespace()
@@ -459,10 +536,7 @@ mod tests {
     #[test]
     fn http_error_response_is_rejected_even_when_larger_than_a_binary_size_heuristic() {
         use std::io::Write;
-        use std::sync::{
-            atomic::{AtomicBool, Ordering},
-            Arc,
-        };
+        use std::sync::{atomic::AtomicBool, Arc};
         use std::time::{Duration, Instant};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -516,9 +590,12 @@ mod tests {
             Ok(())
         });
         let fixture = Fixture::new();
-        let result = install_verified_binary(&fixture.current(), ASSET, |_, destination| {
-            download_file(&url, destination)
-        });
+        let result = install_verified_binary(
+            &fixture.current(),
+            ASSET,
+            |_, destination| download_file(&url, destination),
+            |_| Ok(()),
+        );
         // Missing curl and proxy failures can return without connecting. Wake
         // the accept loop promptly instead of waiting for its deadline.
         download_finished.store(true, Ordering::Release);

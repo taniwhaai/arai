@@ -4,6 +4,11 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+// Two tests can read the same clock tick, so the clock alone would let them share
+// a folder.
+static NEXT: AtomicU64 = AtomicU64::new(0);
 
 struct Project(PathBuf);
 
@@ -13,7 +18,11 @@ impl Project {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("arai_codex_{}_{stamp}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "arai_codex_{}_{stamp}_{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         fs::create_dir_all(root.join("project/.git")).unwrap();
         fs::create_dir_all(root.join("home")).unwrap();
         fs::write(root.join("project/AGENTS.md"), rules).unwrap();
