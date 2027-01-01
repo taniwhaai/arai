@@ -130,49 +130,85 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
-  # Build binaries on version tags
+  # Version tags build and publish. Pull requests that change what goes into a
+  # release run the same builds without publishing. Every release PR bumps
+  # Cargo.toml, so a broken platform shows up there, before the tag exists.
+  release-builds:
+    name: Decide on release builds
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      needed: ${{ steps.decide.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: decide
+        run: |
+          needed=false
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            needed=true
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ] \
+            && ! git diff --quiet HEAD^1 HEAD -- Cargo.toml Cargo.lock build.rs .github; then
+            needed=true
+          fi
+          echo "needed=$needed" | tee -a "$GITHUB_OUTPUT"
+
+  # Publishing waits for the tests as well: see attach-binaries.
   build:
     name: Build (${{ matrix.platform }})
-    needs: [fmt, test, test-enrich, test-windows-hooks, install-script-sync, release-safety, npm-installer]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: release-builds
+    if: needs.release-builds.outputs.needed == 'true'
+    permissions:
+      contents: read
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # ONNX Runtime needs glibc 2.38, so full Linux builds use the oldest
+          # runner that has it. Lean ones are built against an older glibc.
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             platform: linux-x86_64
-          - os: ubuntu-latest
+            full: true
+          - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             platform: linux-aarch64
-            cross: true
+            full: true
+          # ONNX Runtime has no prebuilt library for Intel Macs.
           - os: macos-latest
             target: x86_64-apple-darwin
             platform: darwin-x86_64
+            full: false
           - os: macos-latest
             target: aarch64-apple-darwin
             platform: darwin-aarch64
+            full: true
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             platform: windows-x86_64
+            full: true
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
 
-      - name: Install cross
-        if: matrix.cross
-        run: cargo install cross --git https://github.com/cross-rs/cross
-
       - name: Build lean binary
         shell: bash
         run: |
-          BUILD_CMD="cargo"
-          if [ "${{ matrix.cross }}" = "true" ]; then BUILD_CMD="cross"; fi
-          $BUILD_CMD build --release --target ${{ matrix.target }}
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            bash .github/scripts/build-portable-linux.sh ${{ matrix.target }}
+          else
+            cargo build --release --locked --target ${{ matrix.target }}
+          fi
 
       - name: Stage lean binary
         shell: bash
@@ -180,19 +216,27 @@ jobs:
           mkdir -p staged
           if [ "${{ runner.os }}" = "Windows" ]; then
             cp target/${{ matrix.target }}/release/arai.exe staged/arai-${{ matrix.platform }}.exe
+            staged/arai-${{ matrix.platform }}.exe --version
+          elif [ "${{ runner.os }}" = "Linux" ]; then
+            cp target/portable/${{ matrix.target }}/release/arai staged/arai-${{ matrix.platform }}
+            bash .github/scripts/check-linux-start.sh staged/arai-${{ matrix.platform }} \
+              almalinux:8 debian:12 ubuntu:22.04
           else
             cp target/${{ matrix.target }}/release/arai staged/arai-${{ matrix.platform }}
-            chmod +x staged/arai-${{ matrix.platform }}
+            # The Intel build is cross-compiled, so this runner cannot start it.
+            if [ "${{ matrix.platform }}" = "darwin-aarch64" ]; then
+              staged/arai-${{ matrix.platform }} --version
+            fi
           fi
 
       - name: Build full binary
         id: full-build
+        if: matrix.full
+        # A published release still ships its lean binaries if this fails. The
+        # trial on the release PR does not let it pass: see the last step.
         continue-on-error: true
         shell: bash
-        run: |
-          BUILD_CMD="cargo"
-          if [ "${{ matrix.cross }}" = "true" ]; then BUILD_CMD="cross"; fi
-          $BUILD_CMD build --release --target ${{ matrix.target }} --features enrich
+        run: cargo build --release --locked --target ${{ matrix.target }} --features enrich
 
       - name: Stage full binary
         if: steps.full-build.outcome == 'success'
@@ -202,19 +246,15 @@ jobs:
           if [ "${{ runner.os }}" = "Windows" ]; then
             EXT=".exe"
           fi
-          SMOKE_TEST=false
-          if [ "$(rustc -vV | sed -n 's/^host: //p')" = "${{ matrix.target }}" ]; then
-            SMOKE_TEST=true
-          fi
           bash .github/scripts/stage-full-binary.sh \
             "target/${{ matrix.target }}/release/arai${EXT}" \
             "staged/arai-${{ matrix.platform }}${EXT}" \
             "staged/arai-full-${{ matrix.platform }}${EXT}" \
-            "$SMOKE_TEST"
-
-      - name: Report unavailable full variant
-        if: steps.full-build.outcome == 'failure'
-        run: echo "::warning::Full ${{ matrix.platform }} build failed; only the lean binary will be published for this platform."
+            true
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            bash .github/scripts/check-linux-start.sh staged/arai-full-${{ matrix.platform }} \
+              ubuntu:24.04 debian:13
+          fi
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
@@ -222,9 +262,19 @@ jobs:
           name: binaries-${{ matrix.platform }}
           path: staged/
 
+      - name: Report unavailable full variant
+        if: steps.full-build.outcome == 'failure'
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "::error::Full ${{ matrix.platform }} build failed; a release would ship without it."
+            exit 1
+          fi
+          echo "::warning::Full ${{ matrix.platform }} build failed; only the lean binary will be published for this platform."
+        shell: bash
+
   attach-binaries:
     name: Attach binaries to release
-    needs: build
+    needs: [build, fmt, test, test-enrich, test-windows-hooks, install-script-sync, release-safety, npm-installer]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     # id-token: write is required for cosign keyless signing via the

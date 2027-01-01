@@ -4,7 +4,7 @@ set -euo pipefail
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 test_dir=$(mktemp -d)
-trap 'rm -f "$test_dir/gh" "$test_dir/lean" "$test_dir/full" "$test_dir/staged" "$test_dir/output" "$test_dir/calls"; rmdir "$test_dir"' EXIT
+trap 'rm -f "$test_dir/gh" "$test_dir/lean" "$test_dir/full" "$test_dir/staged" "$test_dir/output" "$test_dir/calls" "$test_dir/docker"; rmdir "$test_dir"' EXIT
 
 cat > "$test_dir/gh" <<'SH'
 #!/usr/bin/env bash
@@ -59,4 +59,15 @@ test ! -e "$test_dir/staged"
 printf '#!/usr/bin/env bash\nprintf "arai test-full\\n"\n' > "$test_dir/full"
 bash "$script_dir/stage-full-binary.sh" "$test_dir/full" "$test_dir/lean" "$test_dir/staged" true
 cmp "$test_dir/full" "$test_dir/staged"
+# A binary must start on every distribution given, and at least one is required.
+cat > "$test_dir/docker" <<'SH'
+#!/usr/bin/env bash
+[[ "$*" != *" too-old:1 "* ]]
+SH
+chmod +x "$test_dir/docker"
+bash "$script_dir/check-linux-start.sh" "$test_dir/lean" new-enough:1 new-enough:2
+expect_failure bash "$script_dir/check-linux-start.sh" "$test_dir/lean" new-enough:1 too-old:1
+grep -q 'does not start on too-old:1' "$test_dir/output"
+expect_failure bash "$script_dir/check-linux-start.sh" "$test_dir/lean"
+expect_failure bash "$script_dir/build-portable-linux.sh" riscv64gc-unknown-linux-gnu
 echo "Release safety regression checks passed."

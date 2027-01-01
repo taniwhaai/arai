@@ -49,6 +49,26 @@ platform where those dependencies cannot build. Only a successful full build is
 staged; a byte-identical lean/full pair is rejected. Native full binaries also
 run `--version` before staging. A failed optional full build produces a warning
 and no full asset for that platform; it never republishes the lean file as full.
+There is no full build for Intel Macs, because ONNX Runtime has no prebuilt
+library for them.
+
+A Linux program needs at least the glibc it was linked with. Hooks fail open when
+Arai cannot start, so a build that quietly needs a newer system turns enforcement
+off for anyone who upgrades to it. Runner images move to newer systems over time,
+so the Linux builds do not depend on `ubuntu-latest`:
+
+| Linux build | Built on | Needs | Started on before staging |
+|---|---|---|---|
+| Lean | `manylinux_2_28` image | glibc 2.28 | AlmaLinux 8, Debian 12, Ubuntu 22.04 |
+| Full | Ubuntu 24.04 runner | glibc 2.38 (ONNX Runtime) | Ubuntu 24.04, Debian 13 |
+
+`build.rs` links clang's runtime into full macOS builds to work around
+[pykeio/ort#681](https://github.com/pykeio/ort/issues/681).
+
+Pull requests that touch `Cargo.toml`, `Cargo.lock`, `build.rs` or `.github/` run
+the same builds without publishing, and there a failed full build fails the job.
+That includes every release PR, so check its `Build (...)` jobs before merging:
+by the time the tag's own builds run, the crate is already on crates.io.
 
 The Homebrew workflow is called after `attach-binaries` succeeds, using the same
 tag. It also supports manual dispatch for an existing stable `vX.Y.Z` release
@@ -63,7 +83,8 @@ bash .github/scripts/test-release-safety.sh
 
 The regression checks use a fake GitHub CLI and temporary fixtures. They cover
 missing/invalid credentials, inaccessible repositories, suppressed credential
-diagnostics, stale full artifacts, native startup failure, and successful staging.
+diagnostics, stale full artifacts, native startup failure, programs that do not
+start on an older distribution, and successful staging.
 
 References: [GitHub workflow trigger semantics](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow),
 [release-plz tokens](https://release-plz.dev/docs/github/token), and

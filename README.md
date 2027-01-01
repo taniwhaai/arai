@@ -311,7 +311,7 @@ The Word source (`.docx`) is committed alongside it for editing.
 # Unix install script
 curl -sSf https://arai.taniwha.ai/install | sh
 
-# Full binary (with local sentence transformer)
+# Full binary (with local sentence transformer; see the system requirements below)
 curl -sSf https://arai.taniwha.ai/install | ARAI_FULL=1 sh
 
 # npm (supported Windows x64 route, also available on Unix)
@@ -331,6 +331,8 @@ docker run --rm -i -v "$(pwd)/.taniwha/arai:/home/arai/.taniwha/arai" arai
 # Or via compose with a persistent named volume:
 docker compose run --rm arai
 ```
+
+The prebuilt Linux binary runs on systems with glibc 2.28 or newer (for example Ubuntu 20.04, Debian 11 or RHEL 8). The full one needs glibc 2.38 (Ubuntu 24.04, Debian 13), and there is no full binary for Intel Macs. `arai upgrade` starts a new binary before switching to it, and keeps the current one if that fails.
 
 Native Windows ARM64 is not supplied by the npm installer; use its x64 emulation or source-build instructions. The Unix script is not a PowerShell installer. Cargo is the existing source alternative. When measuring the five-minute first-run journey target, record installation and sign-in time separately; five minutes is not a runtime timeout.
 
