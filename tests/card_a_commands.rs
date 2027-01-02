@@ -4,6 +4,7 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 struct Fixture {
     root: PathBuf,
@@ -14,11 +15,17 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        // Parallel tests can read the same clock tick, so the clock alone is not unique.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("arai_parent_{}_{nonce}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "arai_parent_{}_{nonce}_{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         let project = root.join("project");
         let home = root.join("home");
         let state = root.join("state");

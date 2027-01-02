@@ -12,16 +12,20 @@ use serde_json::{json, Value};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn temp_arai_home() -> PathBuf {
+    // Parallel tests can read the same clock tick, so the clock alone is not unique.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let dir = std::env::temp_dir().join(format!(
-        "arai_check_action_it_{}_{}",
+        "arai_check_action_it_{}_{}_{}",
         std::process::id(),
-        nanos
+        nanos,
+        NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).unwrap();
     dir

@@ -6,18 +6,22 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 struct Project(PathBuf);
 
 impl Project {
     fn new(label: &str, rules: &str) -> Self {
+        // Parallel tests can read the same clock tick, so the clock alone is not unique.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "arai_claude_events_{label}_{}_{stamp}",
-            std::process::id()
+            "arai_claude_events_{label}_{}_{stamp}_{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(root.join("project/.git")).unwrap();
         fs::create_dir_all(root.join("home")).unwrap();

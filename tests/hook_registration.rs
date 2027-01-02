@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 struct Fixture {
     root: PathBuf,
@@ -13,14 +14,17 @@ struct Fixture {
 
 impl Fixture {
     fn new(label: &str) -> Self {
+        // Parallel tests can read the same clock tick, so the clock alone is not unique.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "arai_registration_{label}_{}_{}",
+            "arai_registration_{label}_{}_{}_{}",
             std::process::id(),
-            nanos
+            nanos,
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let fixture = Self {
             project: root.join("project"),

@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const HOSTS: [(&str, &str, &str, &str); 5] = [
     (
@@ -46,14 +47,17 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        // Parallel tests can read the same clock tick, so the clock alone is not unique.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "arai_card_a_hosts_{}_{}",
+            "arai_card_a_hosts_{}_{}_{}",
             std::process::id(),
-            nanos
+            nanos,
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let project = root.join("project");
         fs::create_dir_all(project.join(".git")).unwrap();

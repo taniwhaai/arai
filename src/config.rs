@@ -418,6 +418,10 @@ fn hex_encode(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    // Parallel tests can read the same clock tick, so the clock alone is not unique.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
 
     #[test]
     fn test_claude_memory_slug() {
@@ -466,8 +470,12 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let root =
-            std::env::temp_dir().join(format!("arai_load_from_{}_{}", std::process::id(), nanos));
+        let root = std::env::temp_dir().join(format!(
+            "arai_load_from_{}_{}_{}",
+            std::process::id(),
+            nanos,
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         let project = root.join("proj");
         let nested = project.join("src").join("pkg");
         std::fs::create_dir_all(&nested).unwrap();
@@ -491,9 +499,10 @@ mod tests {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let dir = std::env::temp_dir().join(format!(
-            "arai_load_from_nogit_{}_{}",
+            "arai_load_from_nogit_{}_{}_{}",
             std::process::id(),
-            nanos
+            nanos,
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let found = find_project_root_from(&dir).unwrap();

@@ -22,19 +22,23 @@ use serde_json::Value;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Build a fresh tmp project root (with `.git` so `find_project_root`
 /// stops there) and a fresh tmp arai base.  Returned paths are unique per
 /// test invocation so concurrent `cargo test` runs don't collide.
 fn fresh_env(label: &str) -> (PathBuf, PathBuf) {
+    // Parallel tests can read the same clock tick, so the clock alone is not unique.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let root = std::env::temp_dir().join(format!(
-        "arai_compliance_{label}_{}_{}",
+        "arai_compliance_{label}_{}_{}_{}",
         std::process::id(),
         nanos,
+        NEXT.fetch_add(1, Ordering::Relaxed),
     ));
     let project = root.join("project");
     let arai_base = root.join("arai_base");

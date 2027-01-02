@@ -391,6 +391,10 @@ pub(crate) fn parse_frontmatter(content: &str) -> (HashMap<String, String>, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    // Parallel tests can read the same clock tick, so the clock alone is not unique.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
 
     #[test]
     fn test_parse_frontmatter() {
@@ -434,7 +438,10 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let root = std::env::temp_dir().join(format!("arai_cursor_dir_{id}_{nanos}"));
+        let root = std::env::temp_dir().join(format!(
+            "arai_cursor_dir_{id}_{nanos}_{}",
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         let rules = root.join(".cursor").join("rules");
         let sub = rules.join("sub");
         std::fs::create_dir_all(&sub).unwrap();

@@ -1171,6 +1171,10 @@ pub fn resolve(content: &str, arai_base: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    // Parallel tests can read the same clock tick, so the clock alone is not unique.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
 
     #[test]
     fn test_extract_html_comment() {
@@ -1491,12 +1495,13 @@ mod tests {
     #[test]
     fn test_read_cache_verified_accepts_matching_sidecar() {
         let tmp = std::env::temp_dir().join(format!(
-            "arai_extends_sigok_{}_{}",
+            "arai_extends_sigok_{}_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .unwrap_or(0),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&tmp).unwrap();
         let url = "https://example.com/policy.md";
@@ -1514,12 +1519,13 @@ mod tests {
     #[test]
     fn test_read_cache_verified_rejects_mismatched_sidecar() {
         let tmp = std::env::temp_dir().join(format!(
-            "arai_extends_sigbad_{}_{}",
+            "arai_extends_sigbad_{}_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .unwrap_or(0),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&tmp).unwrap();
         let url = "https://example.com/policy.md";
@@ -1544,12 +1550,13 @@ mod tests {
         // treated as a miss — the caller can then re-fetch and write a
         // fresh sidecar.
         let tmp = std::env::temp_dir().join(format!(
-            "arai_extends_signone_{}_{}",
+            "arai_extends_signone_{}_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .unwrap_or(0),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&tmp).unwrap();
         let url = "https://example.com/policy.md";
@@ -2161,12 +2168,13 @@ mod tests {
     #[test]
     fn ac8_legacy_file_not_rewritten_on_read() {
         let tmp = std::env::temp_dir().join(format!(
-            "arai_trust_legacy_{}_{}",
+            "arai_trust_legacy_{}_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .unwrap_or(0),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&tmp).unwrap();
         let trust_file = trust_path(&tmp);
@@ -2192,12 +2200,13 @@ mod tests {
     fn ac13a_trust_add_with_pubkey_writes_entry() {
         let (_, vk_hex) = test_keypair(99);
         let tmp = std::env::temp_dir().join(format!(
-            "arai_trust_key_{}_{}",
+            "arai_trust_key_{}_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .unwrap_or(0),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&tmp).unwrap();
         let url = "https://example.com/policy.md";
@@ -2237,12 +2246,13 @@ mod tests {
     fn ac13b_listing_distinguishes_keyed_entries() {
         let (_, vk_hex) = test_keypair(5);
         let tmp = std::env::temp_dir().join(format!(
-            "arai_trust_list_{}_{}",
+            "arai_trust_list_{}_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .unwrap_or(0),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&tmp).unwrap();
 

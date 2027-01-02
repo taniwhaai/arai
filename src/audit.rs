@@ -981,6 +981,10 @@ fn civil_to_epoch(y: i32, m: u32, d: u32, h: u32, mi: u32, s: u32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    // Parallel tests can read the same clock tick, so the clock alone is not unique.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
 
     #[test]
     fn test_epoch_roundtrip() {
@@ -1022,12 +1026,13 @@ mod tests {
     #[test]
     fn list_buckets_skips_malformed_names_and_orders_oldest_first() {
         let dir = std::env::temp_dir().join(format!(
-            "arai_list_buckets_{}_{}",
+            "arai_list_buckets_{}_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .unwrap_or(0),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let slug = "proj-deadbeef";
         let audit = dir.join("audit").join(slug);
@@ -1055,12 +1060,13 @@ mod tests {
     fn test_audit_file_created_with_mode_0600() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!(
-            "arai_audit_perm_test_{}_{}",
+            "arai_audit_perm_test_{}_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .unwrap_or(0),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("today.jsonl");
@@ -1095,12 +1101,13 @@ mod tests {
 
     fn fresh_tmp_base(label: &str) -> std::path::PathBuf {
         let base = std::env::temp_dir().join(format!(
-            "arai_audit_{label}_{}_{}",
+            "arai_audit_{label}_{}_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .unwrap_or(0),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&base).unwrap();
         base
@@ -1196,12 +1203,13 @@ mod tests {
     fn test_audit_dir_locked_to_0700() {
         use std::os::unix::fs::PermissionsExt;
         let base = std::env::temp_dir().join(format!(
-            "arai_audit_dir_test_{}_{}",
+            "arai_audit_dir_test_{}_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .unwrap_or(0),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&base).unwrap();
         let _path = audit_log_path(&base, "test-slug").expect("compute audit path");

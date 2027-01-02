@@ -1814,7 +1814,9 @@ mod tests {
     }
 
     fn test_cfg() -> Config {
-        let base = std::env::temp_dir().join(format!("arai_hooks_cfg_{}", std::process::id()));
+        let id = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let base =
+            std::env::temp_dir().join(format!("arai_hooks_cfg_{}_{}", std::process::id(), id));
         std::fs::create_dir_all(&base).ok();
         Config {
             project_root: base.clone(),

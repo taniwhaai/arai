@@ -12,6 +12,7 @@ use serde_json::Value;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 // ── Glyph binding table constants (from contract) ─────────────────────────────
 
@@ -35,12 +36,18 @@ fn arai_bin() -> &'static str {
 
 /// Create a fresh isolated project dir with .git and a separate arai_base dir.
 fn fresh_dirs(label: &str) -> (PathBuf, PathBuf) {
+    // Parallel tests can read the same clock tick, so the clock alone is not unique.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let root =
-        std::env::temp_dir().join(format!("arai_vfy_{label}_{}_{}", std::process::id(), nanos));
+    let root = std::env::temp_dir().join(format!(
+        "arai_vfy_{label}_{}_{}_{}",
+        std::process::id(),
+        nanos,
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     let project = root.join("proj");
     let arai_base = root.join("base");
     std::fs::create_dir_all(project.join(".git")).expect("create project dir");

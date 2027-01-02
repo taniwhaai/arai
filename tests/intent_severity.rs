@@ -34,16 +34,20 @@
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn write_corpus(contents: &str) -> PathBuf {
+    // Parallel tests can read the same clock tick, so the clock alone is not unique.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let path = std::env::temp_dir().join(format!(
-        "arai_intent_severity_{}_{}.md",
+        "arai_intent_severity_{}_{}_{}.md",
         std::process::id(),
-        nanos
+        nanos,
+        NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::write(&path, contents).expect("write corpus");
     path
