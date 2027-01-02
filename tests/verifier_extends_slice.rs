@@ -25,20 +25,24 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn arai_bin() -> &'static str {
     env!("CARGO_BIN_EXE_arai")
 }
 
 fn fresh_env(label: &str) -> (PathBuf, PathBuf, PathBuf) {
+    // Parallel tests can read the same clock tick, so the clock alone is not unique.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let root = std::env::temp_dir().join(format!(
-        "arai_verifier_{label}_{}_{}",
+        "arai_verifier_{label}_{}_{}_{}",
         std::process::id(),
         nanos,
+        NEXT.fetch_add(1, Ordering::Relaxed),
     ));
     let project = root.join("project");
     let arai_base = root.join("arai_base");

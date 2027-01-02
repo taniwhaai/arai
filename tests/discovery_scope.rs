@@ -1,5 +1,6 @@
 //! Discovery must produce a complete, scoped and unique source snapshot.
 use arai::{config::Config, discovery};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, path::PathBuf};
 
 struct Fixture {
@@ -8,14 +9,17 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        // Parallel tests can read the same clock tick, so the clock alone is not unique.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "arai_discovery_scope_{}_{}",
+            "arai_discovery_scope_{}_{}_{}",
             std::process::id(),
-            nanos
+            nanos,
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let project_root = root.join("project");
         let home_dir = root.join("home");

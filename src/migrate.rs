@@ -350,15 +350,20 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    // Parallel tests can read the same clock tick, so the clock alone is not unique.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
 
     fn fresh_home(label: &str) -> PathBuf {
         let base = std::env::temp_dir().join(format!(
-            "arai_migrate_{label}_{}_{}",
+            "arai_migrate_{label}_{}_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .unwrap_or(0),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(&base).unwrap();
         base

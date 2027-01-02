@@ -6,16 +6,22 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
+        // Parallel tests can read the same clock tick, so the clock alone is not unique.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let f =
-            Self(std::env::temp_dir().join(format!("arai-card-b-{}-{nonce}", std::process::id())));
+        let f = Self(std::env::temp_dir().join(format!(
+            "arai-card-b-{}-{nonce}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        )));
         for path in ["project/.git", "home", "state"] {
             fs::create_dir_all(f.0.join(path)).unwrap();
         }

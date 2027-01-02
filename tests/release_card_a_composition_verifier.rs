@@ -5,7 +5,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 
@@ -16,11 +16,17 @@ struct Fixture {
 
 impl Fixture {
     fn new(label: &str) -> Self {
+        // Parallel tests can read the same clock tick, so the clock alone is not unique.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let base = std::env::temp_dir().join(format!("arai-parent-verifier-{label}-{id}"));
+        let base = std::env::temp_dir().join(format!(
+            "arai-parent-verifier-{label}-{}-{id}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         let root = base.join("project");
         let home = base.join("home");
         let state = base.join("state");

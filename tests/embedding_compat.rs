@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const KETE_SPIKE_RULES: &str = "# Project instructions\n\
 - Never run destructive git commands like `git push --force` on shared branches.\n\
@@ -15,12 +16,17 @@ struct Project(PathBuf);
 
 impl Project {
     fn new() -> Self {
+        // Parallel tests can read the same clock tick, so the clock alone is not unique.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root =
-            std::env::temp_dir().join(format!("arai_embedding_{}_{stamp}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "arai_embedding_{}_{stamp}_{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         fs::create_dir_all(root.join("project/.git")).unwrap();
         Self(root)
     }

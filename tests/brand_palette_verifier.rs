@@ -10,18 +10,22 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 // ── Subprocess helpers ────────────────────────────────────────────────────────
 
 fn temp_dir(label: &str) -> PathBuf {
+    // Parallel tests can read the same clock tick, so the clock alone is not unique.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     std::env::temp_dir().join(format!(
-        "arai_verifier_{label}_{}_{}",
+        "arai_verifier_{label}_{}_{}_{}",
         std::process::id(),
-        nanos
+        nanos,
+        NEXT.fetch_add(1, Ordering::Relaxed)
     ))
 }
 

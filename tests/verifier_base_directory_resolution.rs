@@ -23,6 +23,7 @@ use std::path::PathBuf;
 /// The verifier has independently reviewed those tests against the contract and
 /// confirmed their correctness; findings are in the verifier report.
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Helper: find the arai binary (prefer debug build).
 fn arai_bin() -> PathBuf {
@@ -46,13 +47,16 @@ fn smoke_binary_handles_arai_base_dir_env_var() {
     }
 
     // Use a temporary directory as ARAI_BASE_DIR to avoid touching the real home.
+    // Parallel tests can read the same clock tick, so the clock alone is not unique.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let tmp = std::env::temp_dir().join(format!(
-        "arai_verifier_{}_{}",
+        "arai_verifier_{}_{}_{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
-            .as_nanos()
+            .as_nanos(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&tmp).unwrap();
 

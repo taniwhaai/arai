@@ -258,6 +258,10 @@ pub fn load_canonical(path: &Path) -> Result<CanonicalFile, String> {
 mod tests {
     use super::*;
     use crate::canonicalize::{CanonicalRule, Meta, Then, When};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    // Parallel tests can read the same clock tick, so the clock alone is not unique.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
 
     fn rule(id: &str, severity: &str, msg: &str) -> CanonicalRule {
         CanonicalRule {
@@ -384,15 +388,19 @@ mod tests {
     }
 
     // Tiny no-deps tempdir helper — gives us per-test isolation without
-    // pulling in the `tempfile` crate.  Pid + nanos avoid collisions on
-    // parallel-test runs.
+    // pulling in the `tempfile` crate.  Pid + nanos + a counter avoid collisions
+    // on parallel-test runs.
     fn tempdir() -> PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos())
             .unwrap_or(0);
-        let p =
-            std::env::temp_dir().join(format!("arai-sync-test-{}-{}", std::process::id(), nanos));
+        let p = std::env::temp_dir().join(format!(
+            "arai-sync-test-{}-{}-{}",
+            std::process::id(),
+            nanos,
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         std::fs::create_dir_all(&p).unwrap();
         p
     }

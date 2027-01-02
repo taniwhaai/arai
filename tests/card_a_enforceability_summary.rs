@@ -9,6 +9,7 @@ use arai::{
 };
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, path::PathBuf, process::Command};
 
 struct TempRoot(PathBuf);
@@ -27,13 +28,17 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        // Parallel tests can read the same clock tick, so the clock alone is not unique.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = TempRoot(
-            std::env::temp_dir().join(format!("arai_card_a_{}_{stamp}", std::process::id())),
-        );
+        let root = TempRoot(std::env::temp_dir().join(format!(
+            "arai_card_a_{}_{stamp}_{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        )));
         let cfg = Config {
             project_root: root.0.join("project"),
             home_dir: root.0.join("home"),

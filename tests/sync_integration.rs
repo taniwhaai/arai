@@ -5,15 +5,19 @@
 //! was inserted while the hand-written prose was preserved.
 
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn unique_tempdir(label: &str) -> std::path::PathBuf {
+    // Parallel tests can read the same clock tick, so the clock alone is not unique.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or(0);
     let p = std::env::temp_dir().join(format!(
-        "arai-sync-it-{label}-{}-{nanos}",
-        std::process::id()
+        "arai-sync-it-{label}-{}-{nanos}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&p).expect("create tempdir");
     p
