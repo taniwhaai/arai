@@ -18,6 +18,8 @@ main() {
     select_binary
     download_binary
     verify_checksum
+    stage_binary
+    check_starts
     install_binary
     print_success
 }
@@ -164,7 +166,9 @@ verify_checksum() {
     echo "  ✓ Checksum verified (sha256: ${EXPECTED})"
 }
 
-install_binary() {
+# Move the download next to its destination. The temporary folder may not allow
+# programs to run, and a rename within one folder replaces the old file at once.
+stage_binary() {
     if [ -n "$ARAI_INSTALL_DIR" ]; then
         INSTALL_DIR="$ARAI_INSTALL_DIR"
     elif [ "$(id -u)" = "0" ]; then
@@ -172,8 +176,54 @@ install_binary() {
     else
         INSTALL_DIR="${HOME}/.local/bin"
     fi
+    INSTALLED_PATH="${INSTALL_DIR}/${BINARY_NAME}"
 
     mkdir -p "$INSTALL_DIR"
+    STAGE_DIR=$(mktemp -d "${INSTALL_DIR}/.arai-new.XXXXXX")
+    trap 'rm -rf "$STAGE_DIR"' EXIT
+    trap 'exit 1' HUP INT TERM
+    mv "$TMPFILE" "${STAGE_DIR}/${BINARY_NAME}"
+    rm -rf "$TMPDIR"
+}
+
+# Run the download once before it replaces a working program. A build that
+# cannot start here (it needs a newer glibc, say) still passes its checksum, and
+# installing it would leave every hook failing open, silently. `arai upgrade`
+# makes the same check. Standard input is closed off because `curl | sh` feeds
+# this script through it.
+check_starts() {
+    START_ERROR="${STAGE_DIR}/start-error"
+    START_STATUS=0
+    START_OUTPUT=$("${STAGE_DIR}/${BINARY_NAME}" --version 2>"$START_ERROR" </dev/null) || START_STATUS=$?
+    case "${START_STATUS} ${START_OUTPUT}" in
+        "0 arai "*)
+            echo "  ✓ Starts on this system (${START_OUTPUT})"
+            return
+            ;;
+    esac
+
+    echo "Error: ${FILENAME} ${VERSION} does not start on this system, so it was not installed."
+    REASON=$(grep -v '^[[:space:]]*$' "$START_ERROR" | head -1)
+    if [ -z "$REASON" ]; then
+        REASON="Running it with --version gave no version."
+    fi
+    echo "  ${REASON}"
+    if [ "$PLATFORM_OS" = "linux" ] && [ "$START_STATUS" = "127" ]; then
+        echo "  Arai's Linux builds need glibc, which Alpine Linux, for example, does not have."
+    fi
+    if [ -e "$INSTALLED_PATH" ]; then
+        echo "  The existing ${INSTALLED_PATH} was not changed."
+    fi
+    echo ""
+    if [ "${ARAI_FULL:-0}" = "1" ]; then
+        echo "  The full build needs a newer system than the standard one."
+        echo "  To install the standard build, run this again without ARAI_FULL=1."
+    fi
+    echo "  To try another release, set ARAI_VERSION. To build it here: cargo install arai"
+    exit 1
+}
+
+install_binary() {
     # Older Windows installers wrote an extensionless arai. Git Bash resolves
     # that before arai.exe, so retain it outside PATH before installing the new
     # filename. Keep the previous file (including custom wrappers) recoverable.
@@ -196,10 +246,7 @@ install_binary() {
         mv "$LEGACY_ARAI" "${PREVIOUS_DIR}/arai"
         echo "  Previous extensionless arai retained at ${PREVIOUS_DIR}/arai"
     fi
-    mv "$TMPFILE" "${INSTALL_DIR}/${BINARY_NAME}"
-    rm -rf "$TMPDIR"
-
-    INSTALLED_PATH="${INSTALL_DIR}/${BINARY_NAME}"
+    mv "${STAGE_DIR}/${BINARY_NAME}" "$INSTALLED_PATH"
 }
 
 print_success() {

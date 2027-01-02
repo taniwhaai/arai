@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 "use strict";
 
-const { execFileSync } = require("child_process");
+const { execFileSync, spawnSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
@@ -14,88 +14,120 @@ function main() {
   const binaryName = getBinaryDownloadName(platform);
   const url = `https://github.com/${REPO}/releases/download/v${version}/${binaryName}`;
   const checksumsUrl = `https://github.com/${REPO}/releases/download/v${version}/checksums.txt`;
-  const dest = path.join(__dirname, "bin", getLocalBinaryName());
-  const checksumsPath = path.join(__dirname, "bin", "checksums.txt");
+  const binDir = path.join(__dirname, "bin");
 
   console.log(`  Downloading arai v${version} for ${platform}...`);
 
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-
-  // Replace only the native payload; bin/arai remains the npm launcher.
-  if (fs.existsSync(dest)) {
-    fs.unlinkSync(dest);
-  }
-
+  // Work in a folder beside the destination, so that a failed install leaves an
+  // existing program alone. bin/arai remains the npm launcher.
+  fs.mkdirSync(binDir, { recursive: true });
+  const staging = fs.mkdtempSync(path.join(binDir, ".arai-new-"));
   try {
-    execFileSync("curl", ["-sL", "--fail", "-o", dest, url], { stdio: "pipe" });
-  } catch (e) {
-    console.error(`  Failed to download from ${url}`);
-    console.error(`  You can install manually: https://github.com/${REPO}/releases`);
-    process.exit(1);
-  }
-
-  // Verify file was actually downloaded
-  const stats = fs.statSync(dest);
-  if (stats.size < 10000) {
-    console.error(`  Downloaded file is too small (${stats.size} bytes).`);
-    console.error(`  Check that release v${version} exists at:`);
-    console.error(`  https://github.com/${REPO}/releases`);
-    fs.unlinkSync(dest);
-    process.exit(1);
-  }
-
-  // Verify SHA-256 against checksums.txt published with the release.
-  // ARAI_SKIP_CHECKSUM=1 escape hatch matches install.sh; intended only for
-  // local dev against unsigned builds.
-  if (process.env.ARAI_SKIP_CHECKSUM === "1") {
-    console.warn("  \u26a0 Skipping checksum verification (ARAI_SKIP_CHECKSUM=1)");
-  } else {
-    try {
-      execFileSync("curl", ["-sL", "--fail", "-o", checksumsPath, checksumsUrl], {
-        stdio: "pipe",
-      });
-    } catch (e) {
-      console.error(`  Failed to fetch checksums.txt from ${checksumsUrl}`);
-      console.error("  This release is missing checksums.txt \u2014 refusing to install.");
-      console.error("  Set ARAI_SKIP_CHECKSUM=1 to bypass (NOT recommended).");
-      fs.unlinkSync(dest);
-      process.exit(1);
+    const staged = path.join(staging, getLocalBinaryName());
+    download(url, staged, version);
+    verifyChecksum(staged, path.join(staging, "checksums.txt"), checksumsUrl, binaryName);
+    if (process.platform !== "win32") {
+      fs.chmodSync(staged, 0o755);
     }
-
-    const checksums = fs.readFileSync(checksumsPath, "utf8");
-    const expected = parseChecksum(checksums, binaryName);
-    if (!expected) {
-      console.error(`  ${binaryName} not present in checksums.txt`);
-      fs.unlinkSync(dest);
-      fs.unlinkSync(checksumsPath);
-      process.exit(1);
-    }
-
-    const crypto = require("crypto");
-    const actual = crypto
-      .createHash("sha256")
-      .update(fs.readFileSync(dest))
-      .digest("hex");
-
-    if (actual !== expected) {
-      console.error(`  Checksum mismatch for ${binaryName}`);
-      console.error(`    expected: ${expected}`);
-      console.error(`    actual:   ${actual}`);
-      fs.unlinkSync(dest);
-      fs.unlinkSync(checksumsPath);
-      process.exit(1);
-    }
-
-    fs.unlinkSync(checksumsPath);
-    console.log(`  \u2713 Checksum verified`);
-  }
-
-  // Make executable on Unix
-  if (process.platform !== "win32") {
-    fs.chmodSync(dest, 0o755);
+    checkStarts(staged, version);
+    fs.renameSync(staged, path.join(binDir, getLocalBinaryName()));
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
   }
 
   console.log(`  \u2713 arai v${version} installed`);
+}
+
+function download(url, file, version) {
+  try {
+    execFileSync("curl", ["-sL", "--fail", "-o", file, url], { stdio: "pipe" });
+  } catch (e) {
+    throw new Error(
+      `Failed to download from ${url}\n` +
+        `  You can install manually: https://github.com/${REPO}/releases`
+    );
+  }
+
+  // Verify file was actually downloaded
+  const size = fs.statSync(file).size;
+  if (size < 10000) {
+    throw new Error(
+      `Downloaded file is too small (${size} bytes).\n` +
+        `  Check that release v${version} exists at:\n` +
+        `  https://github.com/${REPO}/releases`
+    );
+  }
+}
+
+// Verify SHA-256 against checksums.txt published with the release.
+// ARAI_SKIP_CHECKSUM=1 escape hatch matches install.sh; intended only for
+// local dev against unsigned builds.
+function verifyChecksum(file, checksumsPath, checksumsUrl, binaryName) {
+  if (process.env.ARAI_SKIP_CHECKSUM === "1") {
+    console.warn("  \u26a0 Skipping checksum verification (ARAI_SKIP_CHECKSUM=1)");
+    return;
+  }
+
+  try {
+    execFileSync("curl", ["-sL", "--fail", "-o", checksumsPath, checksumsUrl], {
+      stdio: "pipe",
+    });
+  } catch (e) {
+    throw new Error(
+      `Failed to fetch checksums.txt from ${checksumsUrl}\n` +
+        "  This release is missing checksums.txt \u2014 refusing to install.\n" +
+        "  Set ARAI_SKIP_CHECKSUM=1 to bypass (NOT recommended)."
+    );
+  }
+
+  const expected = parseChecksum(fs.readFileSync(checksumsPath, "utf8"), binaryName);
+  if (!expected) {
+    throw new Error(`${binaryName} not present in checksums.txt`);
+  }
+
+  const crypto = require("crypto");
+  const actual = crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+  if (actual !== expected) {
+    throw new Error(
+      `Checksum mismatch for ${binaryName}\n` +
+        `    expected: ${expected}\n` +
+        `    actual:   ${actual}`
+    );
+  }
+  console.log(`  \u2713 Checksum verified`);
+}
+
+// Run the download once before it replaces a working program. A build that
+// cannot start here (it needs a newer glibc, say) still passes its checksum, and
+// installing it would leave every hook failing open, silently. Failing here
+// makes npm put the previous version back. `arai upgrade` and install.sh make
+// the same check.
+function checkStarts(file, version) {
+  const result = spawnSync(file, ["--version"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  // A clean exit is not enough: on Unix, a file that is not a program is handed
+  // to the shell, which can run it as an empty script and report success.
+  if (!result.error && result.status === 0 && /\d+\.\d+/.test(result.stdout)) {
+    return;
+  }
+  const reason = result.error
+    ? result.error.message
+    : result.stderr.split(/\r?\n/).find((line) => line.trim()) ||
+      "Running it with --version gave no version.";
+  // The file is there, so ENOENT means that its system loader is not.
+  const glibc = process.platform === "linux" && result.error?.code === "ENOENT"
+    ? "  Arai's Linux builds need glibc, which Alpine Linux, for example, does not have.\n"
+    : "";
+  throw new Error(
+    `arai v${version} does not start on this system, so it was not installed.\n` +
+      `  ${reason.trim()}\n` +
+      glibc +
+      "  To try another release: npm install -g @taniwhaai/arai@<version>\n" +
+      "  To build it here instead: cargo install arai"
+  );
 }
 
 // Parse a `sha256sum` output line for the given filename.  Format is

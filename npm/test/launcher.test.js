@@ -78,19 +78,24 @@ test("missing native payload gives actionable installation guidance", () => {
   assert.match(result.stderr, /install\.js/);
 });
 
-function runInstaller(name, corrupt = false) {
+// `payload` replaces the default download, a copy of node. `existing` is a
+// program that an earlier install left in place.
+function runInstaller(name, { corrupt = false, payload, existing } = {}) {
   const directory = path.join(fixture, name);
   fs.mkdirSync(path.join(directory, "bin"), { recursive: true });
   for (const file of ["package.json", "install.js", "bin/arai"]) {
     fs.copyFileSync(path.join(packageRoot, file), path.join(directory, file));
   }
+  const source = path.join(directory, "payload");
+  if (payload) fs.writeFileSync(source, payload);
+  if (existing) fs.writeFileSync(path.join(directory, "bin", nativeName), existing);
   // Substitute the network boundary only. Run the actual installer including
   // checksum validation, destination selection and executable permissions.
   const preload = path.join(directory, "fake-download.cjs");
   fs.writeFileSync(preload, `
     const fs = require("node:fs");
     const crypto = require("node:crypto");
-    const payload = fs.readFileSync(process.execPath);
+    const payload = fs.readFileSync(${payload ? JSON.stringify(source) : "process.execPath"});
     const digest = crypto.createHash("sha256").update(payload).digest("hex");
     const asset = ${JSON.stringify(getBinaryDownloadName(detectPlatform()))};
     require("node:child_process").execFileSync = (program, args) => {
@@ -127,11 +132,49 @@ test("postinstall verifies and installs the payload without replacing the launch
 });
 
 test("postinstall rejects corrupt payloads and preserves the launcher", () => {
-  const { directory, result } = runInstaller("corrupt download", true);
+  const { directory, result } = runInstaller("corrupt download", { corrupt: true });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Checksum mismatch/);
   assert.equal(fs.existsSync(path.join(directory, "bin", nativeName)), false);
   assert.deepEqual(fs.readFileSync(path.join(directory, "bin", "arai")), fs.readFileSync(path.join(packageRoot, "bin", "arai")));
+});
+
+test("postinstall keeps the existing program when the download is corrupt", () => {
+  const { directory, result } = runInstaller("corrupt update", { corrupt: true, existing: "working" });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Checksum mismatch/);
+  assert.equal(fs.readFileSync(path.join(directory, "bin", nativeName), "utf8"), "working");
+  assert.deepEqual(fs.readdirSync(path.join(directory, "bin")).sort(), ["arai", nativeName]);
+});
+
+// A download can match its checksum and still not start, such as a build that
+// needs a newer glibc. npm restores the previous version when postinstall fails.
+function refusesToInstall(name, payload, reason = /./) {
+  for (const existing of [undefined, "working"]) {
+    const { directory, result } = runInstaller(`${name} ${existing}`, { payload, existing });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /Checksum verified/);
+    assert.doesNotMatch(result.stdout, /installed/);
+    assert.match(result.stderr, /does not start on this system/);
+    const bin = path.join(directory, "bin");
+    assert.deepEqual(fs.readdirSync(bin).sort(), existing ? ["arai", nativeName] : ["arai"]);
+    if (existing) assert.equal(fs.readFileSync(path.join(bin, nativeName), "utf8"), existing);
+    assert.match(result.stderr, reason);
+  }
+}
+
+test("postinstall refuses a verified download that is not a program", () => {
+  refusesToInstall("not a program", Buffer.alloc(20000, 0));
+});
+
+test("postinstall refuses a verified download that misses a library", { skip: windows }, () => {
+  refusesToInstall("missing library",
+    `#!/bin/sh\necho "libm.so.6: version GLIBC_2.43 not found" >&2\nexit 1\n${"#".repeat(20000)}\n`,
+    /GLIBC_2\.43 not found/);
+});
+
+test("postinstall explains a missing system loader", { skip: process.platform !== "linux" }, () => {
+  refusesToInstall("missing loader", `#!/no/such/loader\n${"#".repeat(20000)}\n`, /need glibc/);
 });
 
 test("native termination remains a signal on Unix", { skip: windows }, () => {
