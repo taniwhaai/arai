@@ -62,6 +62,13 @@ so the Linux builds do not depend on `ubuntu-latest`:
 | Lean | `manylinux_2_28` image | glibc 2.28 | AlmaLinux 8, Debian 12, Ubuntu 22.04 |
 | Full | Ubuntu 24.04 runner | glibc 2.38 (ONNX Runtime) | Ubuntu 24.04, Debian 13 |
 
+As a second line of defence, `arai upgrade`, `install.sh` and `npm/install.js` run
+a verified download with `--version` before it replaces a working program, and
+leave that program alone if the new one does not start.
+`.github/scripts/test-installer.sh` and `npm/test/` cover that case. The website
+serves `install.sh` from `main`, so a change to it reaches users on merge; a change
+to `npm/install.js` needs a release.
+
 `build.rs` links clang's runtime into full macOS builds to work around
 [pykeio/ort#681](https://github.com/pykeio/ort/issues/681).
 

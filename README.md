@@ -332,7 +332,9 @@ docker run --rm -i -v "$(pwd)/.taniwha/arai:/home/arai/.taniwha/arai" arai
 docker compose run --rm arai
 ```
 
-The prebuilt Linux binary runs on systems with glibc 2.28 or newer (for example Ubuntu 20.04, Debian 11 or RHEL 8). The full one needs glibc 2.38 (Ubuntu 24.04, Debian 13), and there is no full binary for Intel Macs. `arai upgrade` starts a new binary before switching to it, and keeps the current one if that fails.
+The prebuilt Linux binary runs on systems with glibc 2.28 or newer (for example Ubuntu 20.04, Debian 11 or RHEL 8). The full one needs glibc 2.38 (Ubuntu 24.04, Debian 13), and there is no full binary for Intel Macs. Alpine Linux has no glibc, so the prebuilt binaries do not run there.
+
+`arai upgrade`, `install.sh` and the npm installer start a new binary before switching to it. If it doesn't start, they report an error and keep the current one. In a shared project that also installs on systems where Arai can't run, list `@taniwhaai/arai` under `optionalDependencies`, so that `npm install` carries on without it.
 
 Native Windows ARM64 is not supplied by the npm installer; use its x64 emulation or source-build instructions. The Unix script is not a PowerShell installer. Cargo is the existing source alternative. When measuring the five-minute first-run journey target, record installation and sign-in time separately; five minutes is not a runtime timeout.
 
